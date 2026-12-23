@@ -232,7 +232,7 @@ def cmd_events_sync(args: argparse.Namespace) -> int:
     from app.events.fetch import FetchUnavailable, read_results, read_targets, sync_season
     from app.events.store import EventStore
     from app.sync.autosync import PREFS_KEY
-    from app.sync.budget import Budget
+    from app.sync.budget import Budget, chosen_limits
 
     settings = Settings.from_env()
     seasons = [int(x) for x in args.seasons.split(",") if x.strip()] if args.seasons else [current_season()]
@@ -244,7 +244,7 @@ def cmd_events_sync(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, _stop_like_ctrl_c)
     run_started = time.time()
     only = {int(g) for g in str(args.game or "").split(",") if g.strip().isdigit()} or None
-    budget = Budget(store, lambda: (store.kv_get(PREFS_KEY) or {}).get("limits") or {}) if args.budget else None
+    budget = Budget(store, lambda: chosen_limits(store.kv_get(PREFS_KEY))) if args.budget else None
 
     def spent() -> None:
         if budget is not None:

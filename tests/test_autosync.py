@@ -420,7 +420,7 @@ def _events_on(wb, monkeypatch, spawned, proc=None):
     wb.auto.set_prefs({"events": {"enabled": True, "leagues": ["EPL"], "seasons_back": 0}})
 
 
-def test_the_event_fetcher_rests_between_runs_and_keeps_to_todays_limit(tmp_path, monkeypatch):
+def test_the_event_fetcher_rests_between_runs_and_keeps_to_a_limit_someone_set(tmp_path, monkeypatch):
     async def go():
         wb, _provider = make(tmp_path)
         spawned = []
@@ -435,7 +435,7 @@ def test_the_event_fetcher_rests_between_runs_and_keeps_to_todays_limit(tmp_path
             for _ in range(3):
                 await asyncio.sleep(0)
             wb.store.kv_delete("autosync:events:EPL:2026")                              # as if the site had more to give
-            now[0] += 60
+            now[0] += EVENT_REST / 2
             held = await wb.auto.run_once()
             assert len(spawned) == 1 and held["events"]["held"] == "resting between runs"
             now[0] += 25 * 60
@@ -587,7 +587,7 @@ def test_every_match_is_read_at_its_full_time_before_any_catching_up(tmp_path, m
     run(go())
 
 
-def test_the_matchday_allowance_follows_the_days_fixtures_and_holds_when_used_up(tmp_path, monkeypatch):
+def test_nothing_is_limited_unless_someone_sets_a_limit(tmp_path, monkeypatch):
     async def go():
         wb, _provider = make(tmp_path)
         spawned = []
@@ -595,16 +595,61 @@ def test_the_matchday_allowance_follows_the_days_fixtures_and_holds_when_used_up
         now = [ROUND_TWO + matchclock.FT_READ + 30]
         wb.auto._clock = wb.auto.budget._clock = lambda: now[0]
         try:
-            assert wb.auto.matchday_allowance() == 10                                    # no fixture list stored yet: just the ones to spare
             await wb.repo.league("EPL", 2026)
-            assert wb.auto.matchday_allowance() == 4 * 2 + 10                           # two matches today: four reads each, and ten to spare
-            assert wb.auto.budget.summary()["matchday"]["limit"] == 18
-            wb.auto.set_prefs({"limits": {"matchday": 1}})
-            assert "matchday" not in wb.auto.prefs()["limits"]                           # not a setting: worked out from the fixtures
-            wb.auto.budget.spend("matchday", 18)
-            held = await wb.auto.run_once()
-            assert spawned == [] and held["events"]["matchday_held"] == "today's matchday reads are used up"
-            assert wb.auto.next_wake() == (next_midnight(now[0]), "today's matchday reads are used up")
+            assert all(row["limit"] is None and row["left"] is None for k, row in wb.auto.budget.summary().items() if k != "day")
+            wb.auto.budget.spend("matchday", 500)
+            wb.auto.budget.spend("whoscored", 500)
+            await wb.auto.run_once()
+            assert len(spawned) == 1 and "--targets" in spawned[0]                        # matches that have finished are read whatever was read before
+            wb.auto.set_prefs({"limits": {"whoscored": 80}})
+            assert wb.auto.budget.summary()["whoscored"] == {"used": 500, "limit": 80, "left": 0}
+            wb.auto.set_prefs({"limits": {"whoscored": None}})                            # and a limit can be taken off again
+            assert wb.auto.prefs()["limits"] == {"understat": None, "whoscored": None}
+        finally:
+            await wb.close()
+
+    run(go())
+
+
+def test_limits_saved_by_older_versions_were_nobodys_choice_and_do_not_count(tmp_path):
+    async def go():
+        wb, _provider = make(tmp_path)
+        try:
+            wb.store.kv_set("autosync:prefs", {"enabled": True, "events": {"enabled": True}, "limits": {"understat": 300, "whoscored": 40}})
+            assert wb.auto.prefs()["limits"] == {"understat": None, "whoscored": None} and wb.auto.prefs()["events"]["enabled"] is True
+        finally:
+            await wb.close()
+
+    run(go())
+
+
+def test_a_season_with_more_to_fetch_is_carried_on_with_at_once_and_one_that_gave_nothing_waits(tmp_path, monkeypatch):
+    """The updater used to wait three hours after every batch of twenty, however many matches were still missing."""
+    async def go():
+        wb, _provider = make(tmp_path)
+        spawned = []
+        _events_on(wb, monkeypatch, spawned)
+        runs = lambda: [c for c in spawned if "--list-only" not in c]  # noqa: E731
+        now = [1_800_000_000.0]
+        wb.auto._clock = wb.auto.budget._clock = lambda: now[0]
+        try:
+            await wb.auto.run_once()
+            assert len(runs()) == 1
+            await asyncio.gather(*wb.auto._reapers)
+            home, away = [player(1)], [player(2, team_side="away")]
+            wb.events.ingest("EPL", 2026, 1, match([ev("Pass", 1, minute=i) for i in range(1, 60)] + [ev("Pass", 2, team=AWAY, minute=5), end(95)], home_players=home, away_players=away))
+            now[0] += EVENT_REST + 1
+            assert (now[0], "catching up on event data") in wb.auto._events_wake(now[0])
+            await wb.auto.run_once()
+            assert len(runs()) == 2                                                     # the last run stored a match: straight on with the rest
+            await asyncio.gather(*wb.auto._reapers)
+            now[0] += EVENT_REST + 1
+            await wb.auto.run_once()
+            assert len(runs()) == 2                                                     # that one stored nothing: not asked again for a while
+            await asyncio.gather(*wb.auto._reapers)
+            now[0] += EVENT_RECHECK
+            await wb.auto.run_once()
+            assert len(runs()) == 3
         finally:
             await wb.close()
 
@@ -629,6 +674,27 @@ def test_a_catching_up_run_makes_way_when_a_match_finishes(tmp_path, monkeypatch
             spawned_proc = wb.auto._proc
             if spawned_proc is not None:
                 spawned_proc.returncode = 0
+            await wb.close()
+
+    run(go())
+
+
+def test_a_source_that_fails_does_not_hold_up_the_other_ones_reads(tmp_path, monkeypatch):
+    """With Understat down, every cycle that asked it slept at least a quarter of an hour, and a full-time read due in the meantime was late."""
+    async def go():
+        wb, _provider = make(tmp_path)
+        spawned = []
+        _events_on(wb, monkeypatch, spawned)
+        await wb.repo.league("EPL", 2026)
+        now = [ROUND_TWO + matchclock.FT_READ - 240]                                    # four minutes before a match's 90th
+        wb.auto._clock = wb.auto.budget._clock = lambda: now[0]
+        try:
+            for f in (await wb.seasons.load("EPL", 2026)).data.played:
+                wb.events.ingest("EPL", 2026, 100 + f.id, match([ev("Pass", 1, minute=i) for i in range(1, 60)] + [ev("Pass", 2, team=AWAY, minute=5), end(95)],
+                                                                 home_players=[player(1)], away_players=[player(2, team_side="away")]))
+            at, reason = wb.auto._next_after({"errors": ["Understat is down"], "backlog": 0}, failures=4)
+            assert at == pytest.approx(now[0] + 240) and "full-time" in reason
+        finally:
             await wb.close()
 
     run(go())

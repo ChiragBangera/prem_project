@@ -48,6 +48,6 @@ def test_retry_skip_pause_and_stop_over_the_api(tmp_path):
         assert http.post("/api/events/pause", json={"paused": True}).json()["control"]["paused"] is True
         assert http.post("/api/events/stop").json()["control"]["stop_at"] > 0
         state = http.get("/api/data/auto").json()
-        assert state["events"]["control"]["paused"] is True and state["budget"]["whoscored"]["limit"] == 40 and isinstance(state["plan"], list)
+        assert state["events"]["control"]["paused"] is True and state["budget"]["whoscored"]["limit"] is None and isinstance(state["plan"], list)
         review = http.get("/api/events/review", params={"league": "EPL", "season": 2026}).json()
         assert [f["game"] for f in review["failed"]] == [4242] and review["failed"][0]["label"] == "A v B"

@@ -384,3 +384,37 @@ def test_a_newcomer_who_may_be_someone_understat_spells_differently_is_left_for_
 
 def test_a_rolling_mean_is_unknown_while_its_window_holds_an_unknown():
     assert rolling([1.0, 2.0, math.nan, 4.0, 5.0, 6.0], 2) == [None, 1.5, None, None, 4.5, 5.5]
+
+
+def test_the_updater_starts_from_nothing_when_understat_is_down(tmp_path, monkeypatch):
+    """A new install could not fetch anything: the updater looked for finished matches in an Understat table it did not have."""
+    from app.sync.autosync import EVENT_REST, LIST_AGE, AutoSync
+
+    from .test_autosync import Proc
+
+    spawned = []
+
+    async def spawn(*cmd, **kw):
+        spawned.append(cmd)
+        return Proc()
+
+    async def body(wb):
+        monkeypatch.setattr(AutoSync, "events_capability", staticmethod(lambda: {"available": True, "reason": None, "browser": "/bin/true"}))
+        wb.auto._spawn = spawn
+        now = [1_800_000_000.0]
+        wb.auto._clock = wb.auto.budget._clock = lambda: now[0]
+        wb.auto.set_prefs({"events": {"enabled": True, "leagues": ["EPL"], "seasons_back": 0}})
+        await wb.auto.run_once()
+        assert len(spawned) == 1 and spawned[0][spawned[0].index("--league") + 1] == "EPL" and "--list-only" not in spawned[0]
+        await asyncio.gather(*wb.auto._reapers)
+        wb.events.put_list("EPL", SEASON, [{**r, "done": True, "hg": 1, "ag": 0} for r in listed(raw_league())], fetched_at=now[0])
+        now[0] += EVENT_REST + 1
+        await wb.auto.run_once()                                                         # the list says twelve matches are over: on with them
+        assert len(spawned) == 2 and "--list-only" not in spawned[1]
+        await asyncio.gather(*wb.auto._reapers)
+        now[0] += EVENT_REST + 1
+        await wb.auto.run_once()                                                         # nothing more there for now: the other leagues' results, whose tables Understat does not give
+        assert len(spawned) == 3 and "--list-only" in spawned[2] and spawned[2][spawned[2].index("--league") + 1] != "EPL"
+        assert LIST_AGE < 86400
+
+    going(tmp_path, Down(), body)

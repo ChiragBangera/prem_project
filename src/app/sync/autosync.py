@@ -41,9 +41,10 @@ from app.data.understat import MAINTENANCE
 from app.events import nativedriver
 from app.errors import AppError
 from app.events import ledger
+from app.events import matchlist as ML
 from app.events import raw as R
 from app.events.fetch import find_browser
-from app.sync.budget import CEILINGS, DEFAULT_LIMITS, SETTABLE, Budget
+from app.sync.budget import CEILINGS, SETTABLE, Budget, chosen_limits
 from app.leagues import LEAGUES, current_season, season_label
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -61,12 +62,15 @@ RETRY_AFTER = 15 * 60.0        # a cycle with problems is tried again after this
 MIN_SLEEP = 60.0               # never wake up sooner than this after a cycle (a due moment already past is handled by the cycle just run)
 CLOCK_CHECK = 300.0            # a long sleep is cut into steps this long that only compare the wall clock (see _sleep_until)
 BACKOFF_BASE, BACKOFF_MAX = 300.0, 6 * 3600.0
-EVENT_BATCH = 20               # matches per event-fetcher run (about ten minutes of reading at the polite pace)
-EVENT_REST = 20 * 60.0         # seconds the event fetcher rests between two runs
+EVENT_BATCH = 60               # matches per event-fetcher run (about 25 minutes of reading): then a fresh browser, and the updater looks round once
+EVENT_REST = 60.0              # seconds between two runs. There is no daily limit; the pause between two pages is what goes easy on the site
 EVENT_LAST_END = "autosync:events:last_end"
+LIST_RUN_PREFIX = "autosync:lists:"
 EVENT_RETRY_KEY = "autosync:events:retry"   # matches a person asked to have read again, oldest first
 STOP_GRACE = 60.0              # seconds a run that was asked to stop gets to reach the end of its match, before it is ended
-EVENT_RECHECK = 3 * 3600.0     # a season the fetcher found nothing more to do for is not run again sooner than this
+EVENT_RECHECK = 3 * 3600.0     # a season whose last run stored nothing new is not run again sooner than this
+LIST_AGE = 12 * 3600.0         # WhoScored's match list (fixtures, results) is read again at least this often while the app is open
+LISTS_ONLY_AFTER = 36 * 3600.0 # a league whose Understat table is older than this gets its results from WhoScored's list, event data or not
 STOP_WAIT = 5.0                # seconds the event fetcher gets to stop cleanly when the app stops, before it is killed
 LIVE_KEEP = 2 * 86400.0        # a provisional (half-time) page with no full-time read after this long is deleted
 FT_GIVE_UP = 4 * 3600.0        # full-time reads stop this long after kickoff; after that catching up takes care of it
@@ -74,9 +78,9 @@ NOT_FOUND_TRIES = 3            # a fixture WhoScored's match list does not have 
 CLEARANCE = 15 * 60.0          # catching up does not start a run when a matchday read is due within this (a run takes about ten minutes)
 FOLLOWED_KEY = "autosync:followed"   # live matches someone opened: {"LEAGUE:SEASON:FIXTURE": followed until}
 
-def _days(left: int, per_day: int) -> int | None:
-    """About how many days ``left`` takes at ``per_day`` (None when nothing is left or nothing is allowed)."""
-    if left <= 0 or per_day <= 0:
+def _days(left: int, per_day: int | None) -> int | None:
+    """About how many days ``left`` takes at ``per_day`` (None when nothing is left, nothing is allowed, or there is no limit)."""
+    if left <= 0 or per_day is None or per_day <= 0:
         return None
     return -(-left // per_day)
 
@@ -141,7 +145,7 @@ DEFAULT_PREFS: dict[str, Any] = {
     "enabled": True,
     "seasons_back": 1,                         # previous seasons whose league data and match pages are kept complete
     "events": {"enabled": None, "leagues": list(LEAGUES), "seasons_back": 0},   # enabled None: on once event data has been used before
-    "limits": {s: DEFAULT_LIMITS[s] for s in SETTABLE},   # most pages or matches fetched in the background per day, per source
+    "limits": dict.fromkeys(SETTABLE),         # most pages or matches fetched in the background per day, per source: None, no limit, unless someone sets one
 }
 
 
@@ -163,7 +167,7 @@ class AutoSync:
         self.running = False
         self.next_at: float | None = None
         self.next_reason: str | None = None
-        self.budget = Budget(wb.store, lambda: {**self.prefs()["limits"], "matchday": self.matchday_allowance()}, clock=clock)
+        self.budget = Budget(wb.store, lambda: self.prefs()["limits"], clock=clock)
 
     # ------------------------------------------------------------------ preferences
 
@@ -174,7 +178,7 @@ class AutoSync:
     def prefs(self) -> dict:
         saved = self.store.kv_get(PREFS_KEY) or {}
         events = {**DEFAULT_PREFS["events"], **(saved.get("events") or {})}
-        limits = {**DEFAULT_PREFS["limits"], **(saved.get("limits") or {})}
+        limits = chosen_limits(saved)
         return {**DEFAULT_PREFS, **{k: v for k, v in saved.items() if k not in ("events", "limits")}, "events": events, "limits": limits}
 
     def set_prefs(self, patch: dict) -> dict:
@@ -188,9 +192,9 @@ class AutoSync:
         if isinstance(patch.get("limits"), dict):
             limits = dict(current["limits"])
             for source, value in patch["limits"].items():
-                if source in SETTABLE and value is not None:
-                    limits[source] = max(0, min(int(value), CEILINGS[source]))
-            merged["limits"] = limits
+                if source in SETTABLE:      # None takes the limit off
+                    limits[source] = None if value is None else max(0, min(int(value), CEILINGS[source]))
+            merged["limits"], merged["limits_set"] = limits, True
         merged["seasons_back"] = max(0, min(int(merged["seasons_back"]), 4))
         self.store.kv_set(PREFS_KEY, merged)
         self.wake()
@@ -269,12 +273,7 @@ class AutoSync:
                 if self.prefs()["enabled"]:
                     result = await self.run_once()
                     failures = 0 if not result["errors"] else min(failures + 1, 5)
-                    at, reason = self.next_wake()
-                    now = self._clock()
-                    if result["backlog"] and not result["errors"]:
-                        at, reason = min((at, reason), (now + BACKLOG_INTERVAL, "carrying on with what is still to fetch"))
-                    elif failures:
-                        at, reason = max((at, reason), (now + min(RETRY_AFTER * 2 ** (failures - 1), 2 * 3600), "trying again after a problem"))
+                    at, reason = self._next_after(result, failures)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # pragma: no cover - the updater must never take the app down
@@ -286,6 +285,18 @@ class AutoSync:
             self.next_at, self.next_reason = self._clock() + delay, reason
             self._wake.clear()
             await self._sleep_until(self.next_at)
+
+    def _next_after(self, result: dict, failures: int) -> tuple[float, str]:
+        """When to look again after this cycle, and why. A cycle with problems waits longer each time, but only for the source that had them:
+        WhoScored's reads (a match that ends in an hour, a season half fetched) keep their own time whatever Understat is doing."""
+        at, reason = self.next_wake()
+        now = self._clock()
+        if result["backlog"] and not result["errors"]:
+            return min((at, reason), (now + BACKLOG_INTERVAL, "carrying on with what is still to fetch"))
+        if failures:
+            held = max((at, reason), (now + min(RETRY_AFTER * 2 ** (failures - 1), 2 * 3600), "trying again after a problem"))
+            return min([held, *self._events_wake(now)], key=lambda t: t[0])
+        return at, reason
 
     async def _sleep_until(self, deadline: float) -> None:
         """Sleep until the wall clock reaches ``deadline``, or until :meth:`wake`.
@@ -493,26 +504,22 @@ class AutoSync:
         now = self._clock()
         due, later = self.matchday(now)
         if self._proc_alive():
-            if due and self._proc_kind == "backfill":   # a match has finished: the catching-up run ends at its next match, then it is read
+            if due and self._proc_kind in ("backfill", "list"):   # a match has finished: the catching-up run ends at its next match, then it is read
                 ledger.set_control(self.store, stop_at=now)
                 self._end_run_soon()
                 result["events"]["held"] = "making way for a match that has finished"
             return
         if due:
-            left = self.budget.left("matchday")
-            if left <= 0:
-                result["events"]["matchday_held"] = "today's matchday reads are used up"
-            else:
-                (code, season), targets = next(iter(due.items()))
-                await self._start_events(code, season, None, result, targets=targets[:left])
-                return
+            (code, season), targets = next(iter(due.items()))
+            await self._start_events(code, season, None, result, targets=targets)
+            return
         retry = self.store.kv_get(EVENT_RETRY_KEY) or []
         if retry:                                    # a person asked for these: no rest, no limit
             first = retry[0]
             self.store.kv_set(EVENT_RETRY_KEY, retry[1:])
             await self._start_events(first["league"], first["season"], None, result, games=[first["game"]])
             return
-        if due or any(at - now < CLEARANCE for at, _why in later):
+        if any(at - now < CLEARANCE for at, _why in later):
             result["events"]["held"] = "matches are being played: catching up waits"
             return
         if self._clock() - float(self.store.kv_get(EVENT_LAST_END) or 0) < EVENT_REST:
@@ -526,32 +533,27 @@ class AutoSync:
             if not_before <= self._clock():
                 await self._start_events(code, season, played, result, limit=min(EVENT_BATCH, allowed))
                 return
+        for code, season, not_before in self._lists():
+            if not_before <= self._clock():
+                await self._start_events(code, season, None, result, list_only=True)
+                return
 
     # ------------------------------------------------------------------ matchday reads
 
-    def _event_fixtures(self):
-        """``(league, season, fixtures)`` for this season of every event league whose fixture list is stored."""
+    def _event_seasons(self):
+        """``(league, season, its data)`` for this season of every event league whose fixtures are known."""
         season = current_season(self.wb.today)
         for code in self.prefs()["events"]["leagues"]:
-            ls = self.wb.repo.cached_league(code, season)
+            ls = self.wb.fill.cached(code, season)      # WhoScored's kickoffs where it has them: Understat's schedule freezes when Understat does
             if ls is not None:
-                yield code, season, ls.fixtures
-
-    def matchday_allowance(self) -> int:
-        """How many matchday reads today allows: four for every match of the event leagues played today (the full-time read at the 90th
-        minute and the ones three minutes apart until WhoScored's page says FT, and a half-time read), the
-        extra half-time reads a favourite team's match can take (one every three minutes until the page says HT), and ten to spare (a
-        match still in play at full time, one opened while it is played). Worked out from the fixture list, so a busy Saturday gets more
-        than a quiet Tuesday."""
-        today = self.todays_matches()
-        return 4 * today["matches"] + (matchclock.HT_READS_MAX - 1) * today["favourites"] + 10
+                yield code, season, ls
 
     def todays_matches(self) -> dict:
         """How many matches of the event leagues are played today (local calendar day), and how many of them a favourite team plays."""
         today = date.fromtimestamp(self._clock())
         n = favourites = 0
-        for code, _season, fixtures in self._event_fixtures():
-            for f in fixtures:
+        for code, _season, ls in self._event_seasons():
+            for f in ls.fixtures:
                 k = matchclock.kickoff(f)
                 if k is None or date.fromtimestamp(k) != today:
                     continue
@@ -599,15 +601,17 @@ class AutoSync:
         or one someone opened while it is being played) is also read during the half-time break."""
         due: dict[tuple[str, int], list[dict]] = {}
         later: list[tuple[float, str]] = []
-        for code, season, fixtures in self._event_fixtures():
-            for f in fixtures:
+        for code, season, ls in self._event_seasons():
+            games: dict[int, dict] | None = None
+            for f in ls.fixtures:
                 k = matchclock.kickoff(f)
                 if k is None or now >= k + FT_GIVE_UP or k > now + 2 * 86400:
                     continue
                 note = ledger.matchday(self.store, code, season, f.id) or {}
                 if note.get("state") == "final" or int(note.get("not_found", 0)) >= NOT_FOUND_TRIES:
                     continue
-                target = {"fixture": f.id, "kickoff": f.dt, "home": f.home, "away": f.away}
+                games = self.wb.fill.rows_by_fixture(ls) if games is None else games
+                target = {"fixture": f.id, "kickoff": f.dt, "home": f.home, "away": f.away, **({"game": games[f.id]["game"]} if f.id in games else {})}
                 if now < k + matchclock.HT_READ_LAST and self._half_time_wanted(note) and self.followed(code, season, f):
                     at = k + matchclock.HT_READ if note.get("moment") != "ht" else float(note.get("at", 0)) + matchclock.HT_RETRY
                     if now < at:
@@ -634,12 +638,15 @@ class AutoSync:
         while WhoScored had 100, and the 41 in between were never asked for."""
         now = self._clock()
         by_clock = sum(1 for f in ls.fixtures if (k := matchclock.kickoff(f)) is not None and k + FT_GIVE_UP < now)
-        return max(ls.n_played, by_clock)
+        return max(ls.n_played, by_clock, ls.n_played + len(self.wb.fill.results(ls)))
 
     def _backfill(self) -> list[tuple[str, int, int, float]]:
         """League seasons with finished matches whose event data is still missing, in the order they are fetched:
-        ``(league, season, finished matches, not before)``. ``not before`` is in the future for a season the fetcher looked at a moment ago
-        and found nothing more it could read (it waits for another match to finish, or ``EVENT_RECHECK``)."""
+        ``(league, season, finished matches, not before)``. ``not before`` is in the future for a season whose last run stored nothing (it waits
+        for another match to finish, or ``EVENT_RECHECK``); one that got somewhere is carried on with at once.
+
+        A league season neither source has given a fixture list for is in it too, with 0 finished matches: the run starts by reading
+        WhoScored's list, which is all the app needs to know the season (see :mod:`app.workbench.fill`)."""
         prefs = self.prefs()["events"]
         now = current_season(self.wb.today)
         out = []
@@ -649,19 +656,39 @@ class AutoSync:
                 key = f"events:{code}:{season}"
                 if self._in_backoff(key):
                     continue
-                if self.store.meta("league", f"{code}:{season}") is None:
-                    continue
-                played = self.wb.repo.cached_league(code, season)
+                played = self.wb.fill.cached(code, season)
+                last = self.store.kv_get(EVENT_RUN_PREFIX + f"{code}:{season}") or {}
                 if played is None:
+                    if back == 0 or self._in_backoff(f"{code}:{season}"):    # an earlier season is only worth WhoScored's list when Understat cannot give it
+                        out.append((code, season, 0, last.get("at", 0) + EVENT_RECHECK if last else 0.0))
                     continue
                 stored = len(self.wb.events.match_ids(code, season))
                 parked = sum(1 for e in ledger.failures(self.store, code, season).values() if ledger.waiting_for_person(e))
                 finished = self._finished(played)
                 if stored + parked >= finished:
                     continue
-                last = self.store.kv_get(EVENT_RUN_PREFIX + f"{code}:{season}") or {}
-                same = bool(last) and last.get("played") == finished
+                same = bool(last) and last.get("played") == finished and stored <= last.get("stored", stored)
                 out.append((code, season, finished, last.get("at", 0) + EVENT_RECHECK if same else 0.0))
+        return out
+
+    def _lists(self) -> list[tuple[str, int, float]]:
+        """Leagues whose match list (fixtures, kickoffs, results) should be read on its own, as ``(league, season, not before)``.
+
+        For the leagues with event data that is a list grown old while there was no match to fetch: it is how a fixture moved for television is
+        noticed. For the others it is only when Understat has stopped answering: their tables would stand still, and the list, a few pages a
+        read, keeps their results and fixtures going. Nothing else of theirs is fetched."""
+        now, season = self._clock(), current_season(self.wb.today)
+        out = []
+        for code in LEAGUES:
+            key = f"{code}:{season}"
+            if self._in_backoff(f"events:{key}"):
+                continue
+            if code not in self.prefs()["events"]["leagues"]:
+                meta = self.store.meta("league", key)
+                if meta is not None and now - meta[0] < LISTS_ONLY_AFTER:
+                    continue
+            last = float((self.store.kv_get(LIST_RUN_PREFIX + key) or {}).get("at", 0))
+            out.append((code, season, max(ML.stamp(self.store, code, season), last) + LIST_AGE))
         return out
 
     def _events_wake(self, now: float) -> list[tuple[float, str]]:
@@ -671,29 +698,36 @@ class AutoSync:
             return []
         due, later = self.matchday(now)
         if self._proc_alive():   # its end wakes the updater by itself; a match finishing meanwhile still does
-            return later if self._proc_kind == "backfill" else []
+            return later if self._proc_kind in ("backfill", "list") else []
         if due:
-            return [(now, "reading matches that have finished") if self.budget.left("matchday") > 0 else (next_midnight(now), "today's matchday reads are used up")]
+            return [(now, "reading matches that have finished")]
         if later and not self.events_capability()["available"]:
             later = []
         if self.store.kv_get(EVENT_RETRY_KEY):
             return [(now, "reading again the matches you asked for")]
-        waiting = [not_before for *_rest, not_before in self._backfill()]
-        if not waiting or not self.events_capability()["available"]:
+        if not self.events_capability()["available"]:
             return later
-        at = max(now, min(waiting), float(self.store.kv_get(EVENT_LAST_END) or 0) + EVENT_REST)
-        if self.budget.left("whoscored") <= 0:
-            return [*later, (next_midnight(now), "today's event-data limit is used up")]
-        if any(t - at < CLEARANCE for t, _why in later):
-            return later   # held for a matchday read: that read wakes the updater, and its end wakes it again
-        return [*later, (at, "catching up on event data")]
+        waiting = [not_before for *_rest, not_before in self._backfill()]
+        lists = [not_before for *_rest, not_before in self._lists()]
+        rested = float(self.store.kv_get(EVENT_LAST_END) or 0) + EVENT_REST
+        found = list(later)
+        if waiting and self.budget.left("whoscored") <= 0:
+            found.append((next_midnight(now), "today's event-data limit is used up"))
+        elif waiting:
+            found.append((max(now, min(waiting), rested), "catching up on event data"))
+        if lists:
+            found.append((max(now, min(lists), rested), "reading fixtures and results from WhoScored"))
+        # held for a matchday read: that read wakes the updater, and its end wakes it again
+        return [*later, *(x for x in found[len(later):] if not any(t - x[0] < CLEARANCE for t, _why in later))]
 
     async def _start_events(self, code: str, season: int, played: int | None, result: dict, *, limit: int = EVENT_BATCH, games: list[int] | None = None,
-                            targets: list[dict] | None = None) -> None:
+                            targets: list[dict] | None = None, list_only: bool = False) -> None:
         label = pretty(code, season)
         cmd = [sys.executable, "-m", "app.cli", "events", "sync", "--league", code, "--seasons", str(season), "--data-dir", str(self.settings.data_dir)]
         if targets:
             cmd += ["--targets", json.dumps(targets)]
+        elif list_only:
+            cmd += ["--list-only"]
         else:
             cmd += ["--game", ",".join(str(g) for g in games)] if games else ["--limit", str(limit), "--budget"]
         logs = self.settings.data_dir / "logs"
@@ -710,7 +744,7 @@ class AutoSync:
             result["errors"].append(f"could not start the event fetcher: {type(exc).__name__}")
             return
         self._proc_label = label
-        self._proc_kind = "matchday" if targets else "retry" if games else "backfill"
+        self._proc_kind = "matchday" if targets else "retry" if games else "list" if list_only else "backfill"
         result["events"]["started"] = label
         if targets:
             names = ", ".join(f"{t['home']} v {t['away']}" for t in targets[:3]) + (f" and {len(targets) - 3} more" if len(targets) > 3 else "")
@@ -718,9 +752,14 @@ class AutoSync:
             self._note("info", f"reading {names} ({label}) at {'half time and full time' if len(moments) > 1 else 'half time' if 'ht' in moments else 'full time'}")
         elif games:
             self._note("info", f"reading {len(games)} match{'es' if len(games) > 1 else ''} of {label} again, as asked")
+        elif list_only:
+            self.store.kv_set(LIST_RUN_PREFIX + f"{code}:{season}", {"at": self._clock()})
+            self._note("info", f"reading the fixtures and results of {label} from WhoScored")
         else:
-            self.store.kv_set(EVENT_RUN_PREFIX + f"{code}:{season}", {"played": played, "at": self._clock()})
-            self._note("info", f"started the event fetcher for {label} ({(played or 0) - len(self.wb.events.match_ids(code, season))} matches missing, at most {limit} this run)")
+            stored = len(self.wb.events.match_ids(code, season))
+            self.store.kv_set(EVENT_RUN_PREFIX + f"{code}:{season}", {"played": played, "stored": stored, "at": self._clock()})
+            self._note("info", f"started the event fetcher for {label} ({(played or 0) - stored} matches missing)" if played
+                       else f"started the event fetcher for {label}: reading its fixtures and results first")
         reaper = asyncio.create_task(self._reap(self._proc, handle, f"{code}:{season}"))
         self._reapers.add(reaper)
         reaper.add_done_callback(self._reapers.discard)
@@ -797,10 +836,10 @@ class AutoSync:
         prefs = self.prefs()
         events_on = self.events_enabled()
         now = current_season(self.wb.today)
-        limits = {s: self.budget.limit(s) for s in DEFAULT_LIMITS}
+        limits = {s: self.budget.limit(s) for s in SETTABLE}
         out = []
         for code, season in self.tracked():
-            ls = self.wb.repo.cached_league(code, season)
+            ls = self.wb.fill.cached(code, season)
             if ls is None:
                 continue
             pages = len(self.wb.matchsync.pending(ls))
