@@ -9,11 +9,11 @@ import { DataTable } from "../ui/table.js";
 import { Progress } from "./data-tools.js";
 
 const UNDERSTAT_LIMITS = [100, 300, 600, 1000, 2000];
-const WHOSCORED_LIMITS = [10, 20, 40, 80, 150];
+const WHOSCORED_LIMITS = [20, 40, 80, 150, 300];
 const nowSec = () => Date.now() / 1000;
 
-/** "about 3 days", "under a day", "–". */
-const daysText = (n) => (n == null ? "–" : n <= 1 ? "under a day" : `about ${n} days`);
+/** How long is left: "about 40 min", "about 3 h"; days only where someone has set a daily limit. */
+const timeText = (seconds, days) => (days != null && days > 1 ? `about ${days} days` : seconds < 90 ? "a minute" : seconds < 5400 ? `about ${Math.round(seconds / 60)} min` : `about ${Math.round(seconds / 3600)} h`);
 
 function useAction(reload) {
   const [busy, setBusy] = useState(false);
@@ -27,8 +27,8 @@ function useAction(reload) {
 
 function Usage({ label, used, limit }) {
   return html`<div class="stack" style=${{ "--gap": "4px" }}>
-    <div class="row between xsmall"><span>${label}</span><span class="num muted">${used} of ${limit} today</span></div>
-    <${Progress} done=${used} total=${Math.max(limit, 1)} tone=${used >= limit ? "warn" : undefined} />
+    <div class="row between xsmall"><span>${label}</span><span class="num muted">${limit == null ? `${used.toLocaleString("en-GB")} read today` : `${used} of ${limit} today`}</span></div>
+    ${limit == null ? null : html`<${Progress} done=${used} total=${Math.max(limit, 1)} tone=${used >= limit ? "warn" : undefined} />`}
   </div>`;
 }
 
@@ -38,41 +38,42 @@ function fetcherState(auto) {
   if (ev.control?.paused) return { text: "Paused: nothing is fetched until you resume.", tone: "warn" };
   if (ev.process) return { text: ev.process_kind === "matchday" ? `Reading ${ev.process} matches that have just reached half time or full time.` : `Fetching ${ev.process} now.`, tone: "accent" };
   if (ev.retry?.length) return { text: `${plural(ev.retry.length, "match", "matches")} you asked for will be read next.`, tone: "accent" };
-  if (budget.whoscored.left <= 0) return { text: "Today's catching-up limit is reached: it carries on tomorrow. Matches played today are still read at full time.", tone: "outline" };
-  if (ev.rest_until > nowSec()) return { text: `Resting between runs until ${new Date(ev.rest_until * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}.`, tone: "outline" };
+  if (budget.whoscored.left != null && budget.whoscored.left <= 0) return { text: "The daily limit you set is reached: it carries on tomorrow. Matches played today are still read at full time.", tone: "outline" };
+  if (ev.rest_until > nowSec()) return { text: `Between two runs: the next one starts within a minute.`, tone: "outline" };
   return { text: "Waiting for the next check.", tone: "outline" };
 }
 
 export function FetchControls({ auto, reload }) {
   const { busy, error, run } = useAction(reload);
   const limits = auto.prefs.limits, budget = auto.budget;
-  const setLimit = (source, value) => run(() => api.put("/api/data/auto", { limits: { [source]: Number(value) } }));
+  const setLimit = (source, value) => run(() => api.put("/api/data/auto", { limits: { [source]: value === "none" ? null : Number(value) } }));
   const eventsOn = Boolean(auto.events.enabled);
   const state = fetcherState(auto);
-  const options = (list, current) => [...new Set([...list, current])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: n.toLocaleString("en-GB") }));
+  const options = (list, current) => [{ value: "none", label: "No daily limit" }, ...[...new Set([...list, ...(current == null ? [] : [current])])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: `${n.toLocaleString("en-GB")} a day` }))];
+  const chosen = (v) => (v == null ? "none" : String(v));
   const md = budget.matchday;
   const today = auto.today || { matches: 0, favourites: 0 };
-  return html`<${Card} title="Fetching: limits and pace"
-    sub="The sources are public websites, so the updater reads like a patient person, not a crawler: one page at a time, with pauses. Each number below counts pages read by the updater since midnight; pages you open yourself load at once and are never held back.">
+  return html`<${Card} title="Fetching: how much and how fast"
+    sub="There is no daily limit: whatever is missing is fetched until nothing is. What the updater does keep is the pace, one page at a time with a pause after each, because that is what keeps the sites answering. The numbers count pages read since midnight.">
     <div class="stack" style=${{ "--gap": "16px" }}>
       <div class="fetch-limits">
         <div class="stack" style=${{ "--gap": "8px" }}>
           <${Usage} label="Understat match pages" used=${budget.understat.used} limit=${budget.understat.limit} />
-          <label class="row" style=${{ gap: "8px" }}><span class="xsmall muted">At most</span>
-            <${Select} compact label="Understat match pages per day" value=${String(limits.understat)} options=${options(UNDERSTAT_LIMITS, limits.understat)} onChange=${(v) => setLimit("understat", v)} />
-            <span class="xsmall muted">a day, one every 1.5 s</span></label>
-          <span class="xsmall muted">One page per finished match: its scorers, shots and positions. League tables are not counted. A matchday across five leagues needs about 20 to 60 (a page is read after the match, and once more when its numbers have settled), so the limit only matters while a new install fills earlier seasons.</span>
+          <label class="row" style=${{ gap: "8px" }}>
+            <${Select} compact label="Understat match pages per day" value=${chosen(limits.understat)} options=${options(UNDERSTAT_LIMITS, limits.understat)} onChange=${(v) => setLimit("understat", v)} />
+            <span class="xsmall muted">one every 1.5 s</span></label>
+          <span class="xsmall muted">One page per finished match: its scorers, shots and xG.</span>
         </div>
         <div class="stack" style=${{ "--gap": "8px" }}>
-          <${Usage} label="Event data, catching up (WhoScored)" used=${budget.whoscored.used} limit=${budget.whoscored.limit} />
-          <label class="row" style=${{ gap: "8px" }}><span class="xsmall muted">At most</span>
-            <${Select} compact label="Event matches caught up per day" value=${String(limits.whoscored)} options=${options(WHOSCORED_LIMITS, limits.whoscored)} onChange=${(v) => setLimit("whoscored", v)} />
-            <span class="xsmall muted">matches a day, 20 a run, 10–20 s apart</span></label>
-          <span class="xsmall muted">Older finished matches whose event data is missing. One match is one page read in the browser (about 15 s). It waits while matches are being played.</span>
+          <${Usage} label="WhoScored matches, catching up" used=${budget.whoscored.used} limit=${budget.whoscored.limit} />
+          <label class="row" style=${{ gap: "8px" }}>
+            <${Select} compact label="WhoScored matches caught up per day" value=${chosen(limits.whoscored)} options=${options(WHOSCORED_LIMITS, limits.whoscored)} onChange=${(v) => setLimit("whoscored", v)} />
+            <span class="xsmall muted">one about every 25 s</span></label>
+          <span class="xsmall muted">Finished matches that are not stored yet, one after the other until none is missing. It makes way for matches that have just ended.</span>
         </div>
         ${md ? html`<div class="stack" style=${{ "--gap": "8px" }}>
-          <${Usage} label="Event data on matchday (WhoScored)" used=${md.used} limit=${md.limit} />
-          <span class="xsmall muted">Set by the fixture list, not by you: four reads for each of today's ${plural(today.matches, "match", "matches")} in your event leagues${today.favourites ? `, six more for each of the ${plural(today.favourites, "one", "ones")} a favourite team plays (half-time reads every three minutes until the break)` : ""}, and ten to spare. Each match is read at its 90th minute and every three minutes until WhoScored says full time; the ones you follow from the 45th minute too, every three minutes until half time. These go first, and do not use the catching-up limit.</span>
+          <${Usage} label="WhoScored on matchday" used=${md.used} limit=${null} />
+          <span class="xsmall muted">${today.matches ? `${plural(today.matches, "match", "matches")} today in your event leagues.` : "No match today in your event leagues."} Each is read at its 90th minute and every three minutes until WhoScored says full time; the ones you follow at half time too. These go first.</span>
         </div>` : null}
       </div>
       ${eventsOn ? html`<div class="row between wrap fetch-state" style=${{ gap: "10px" }}>
@@ -97,32 +98,45 @@ export function FetchPlan({ auto }) {
   const cols = [
     { key: "label", label: "League season", sortable: false, className: "strong" },
     { key: "pages_left", label: "Pages left", title: "Match pages (scorers, shots, positions) still to fetch from Understat", num: true, sortable: false, render: (r) => r.pages_left || "–" },
-    { key: "pages_days", label: "At your limit", sortable: false, render: (r) => (r.pages_left ? daysText(r.pages_days) : html`<span class="muted">complete</span>`) },
+    { key: "pages_days", label: "Takes about", sortable: false, render: (r) => (r.pages_left ? timeText(r.pages_left * 1.7, r.pages_days) : html`<span class="muted">complete</span>`) },
     ...(events ? [
-      { key: "events_stored", label: "Events", title: "Matches whose event data is stored, of those played", num: true, sortable: false, render: (r) => (r.events_played == null ? html`<span class="muted">not fetched</span>` : `${r.events_stored} of ${r.events_played}`) },
+      { key: "events_stored", label: "Event matches stored", num: true, sortable: false, render: (r) => r.events_stored ?? "–" },
       { key: "events_parked", label: "For you", title: "Matches that could not be read and wait for your decision under Event matches to review", num: true, sortable: false, render: (r) => r.events_parked || "–" },
-      { key: "events_days", label: "At your limit", sortable: false, render: (r) => (r.events_played == null ? "" : r.events_left ? daysText(r.events_days) : html`<span class="muted">complete</span>`) },
+      { key: "events_days", label: "Event backlog", sortable: false, render: (r) => (r.events_played == null ? "" : r.events_left ? html`${plural(r.events_left, "match", "matches")}, ${timeText(r.events_left * 26, r.events_days)}` : html`<span class="muted">No backlog on saved schedule</span>`) },
     ] : []),
   ];
-  return html`<${Card} flush title="Fetch plan" sub="What is still to come for every league season the updater keeps, and roughly how long it takes at today's limits. Matches waiting for you are in Needs your eye below.">
+  return html`<${Card} flush title="Fetch plan" sub="What is still to come for every league season the updater keeps, and roughly how long that takes. Matches waiting for you are in Needs your eye below.">
     <${DataTable} columns=${cols} rows=${rows} rowKey=${(r) => r.league + r.season} dense caption="Fetch plan" />
   </${Card}>`;
 }
 
 // ------------------------------------------------------------------ the review: what the matching could not place, and what could not be read
 
-function CandidateLink({ item, kind, review, onLink, busy }) {
-  const options = item.candidates.map((c) => ({
+function CandidateLink({ item, kind, onLink, busy }) {
+  const options = [{ value: "", label: kind === "players" ? "Choose a player…" : "Choose a fixture…" }, ...item.candidates.map((c) => ({
     value: String(c.id),
-    label: kind === "players" ? `${c.name} · ${c.team}${c.same_club ? "" : " (other club)"} · ${c.minutes} min` : `${c.home} v ${c.away} ${c.hg ?? "?"}–${c.ag ?? "?"} · ${c.date}${c.days ? ` (${c.days} day${c.days > 1 ? "s" : ""} off)` : ""}`,
-  }));
-  const [pick, setPick] = useState(options[0]?.value || "");
+    label: kind === "players" ? `${c.name} · ${c.team} · ${c.minutes} min` : `${c.home} v ${c.away} ${c.hg ?? "?"}–${c.ag ?? "?"} · ${c.date}`,
+  }))];
+  const [pick, setPick] = useState("");
+  const selected = item.candidates.some((c) => String(c.id) === pick) ? pick : "";
   return html`<div class="row wrap" style=${{ gap: "8px" }}>
-    ${options.length ? html`<${Select} compact label=${`Understat ${kind === "players" ? "player" : "match"} for ${kind === "players" ? item.name : `${item.home} v ${item.away}`}`} value=${pick} options=${options} onChange=${setPick} />
-      <${Button} size="sm" disabled=${busy || !pick} onClick=${() => onLink(kind, item[kind === "players" ? "ws" : "game"], Number(pick))}>Link</${Button}>`
-      : html`<span class="xsmall muted">No likely candidate${kind === "players" ? " at his club" : " within three days"}.</span>`}
+    ${item.candidates.length ? html`<${Select} compact label=${`Understat ${kind === "players" ? "player" : "match"} for ${kind === "players" ? item.name : `${item.home} v ${item.away}`}`} value=${selected} options=${options} onChange=${setPick} />
+      <${Button} size="sm" disabled=${busy || !selected} onClick=${() => onLink(kind, item[kind === "players" ? "ws" : "game"], Number(selected))}>Link</${Button}>`
+      : html`<span class="small muted">${kind === "players" ? "No likely player at the same club." : "No fixture with the same home and away teams within three days."}</span>`}
     ${kind === "players" ? html`<${Button} size="sm" kind="quiet" disabled=${busy} onClick=${() => onLink("players", item.ws, 0)} title="He is not in Understat's data: stop listing him here">Not in Understat</${Button}>` : null}
   </div>`;
+}
+
+const conflictReasons = {
+  venue: "Home and away are reversed on the saved Understat schedule.",
+  score: "The saved final scores disagree.",
+  linked: "The matching Understat fixture is already linked to another event record.",
+  unconfirmed: "There is no confirmed result in both sources.",
+  missing: "There is no matching fixture on the saved Understat schedule.",
+};
+
+function MatchSourceLine({ match, source, score }) {
+  return html`<div><b>${match.home} v ${match.away}</b> <span class="xsmall muted">· ${score || "No score"} · ${match.date} (${source})</span></div>`;
 }
 
 function Review({ league, season, reloadAll }) {
@@ -132,26 +146,39 @@ function Review({ league, season, reloadAll }) {
   const retry = (game) => run(() => api.post("/api/events/retry", { league, season, game }));
   const skip = (game, value) => run(() => api.post("/api/events/skip", { league, season, game, skip: value }));
   return html`<${Async} q=${q}>${(r) => {
-    const nothing = !r.players.length && !r.matches.length && !r.failed.length && !r.manual.length;
-    if (nothing) return html`<p class="small muted">Nothing needs you here: every stored match and every player with 90+ minutes is matched, and nothing failed.</p>`;
     return html`<div class="stack review" style=${{ "--gap": "18px" }}>
       ${error ? html`<${Notice} tone="crit" icon="alert">${error.message}</${Notice}>` : null}
-      ${r.players.length ? html`<section class="stack" style=${{ "--gap": "8px" }}>
-        <h3 class="h4">Players not matched (${r.players.length})</h3>
-        <p class="xsmall muted">The automatic matching only links a name it is sure of, at the same club. These it was not sure of. Pick the Understat player he is, or say he is not in Understat. Your choice always wins, and can be undone below.</p>
+      ${r.available ? html`<div class="review-columns">
+      <section class="review-panel" aria-label="Players needing review">
+        <h3 class="h4">Players <span class="muted">(${r.players.length})</span></h3>
+        ${r.pending_players ? html`<p class="small muted">${plural(r.pending_players, "player")} appeared only in matches awaiting Understat results.</p>` : null}
+        ${r.players.length ? html`<p class="small secondary">Check names and clubs before linking a player.</p>` : html`<p class="small secondary">No player links to review.</p>`}
         ${r.players.map((p) => html`<div key=${p.ws} class="review-row">
           <div><b>${p.name}</b> <span class="xsmall muted">· ${p.clubs.join(" / ")} · ${p.minutes} min in the event data</span></div>
-          <${CandidateLink} item=${p} kind="players" review=${r} onLink=${link} busy=${busy} />
+          <${CandidateLink} item=${p} kind="players" onLink=${link} busy=${busy} />
         </div>`)}
-      </section>` : null}
-      ${r.matches.length ? html`<section class="stack" style=${{ "--gap": "8px" }}>
-        <h3 class="h4">Matches not matched (${r.matches.length})</h3>
-        <p class="xsmall muted">A match is linked when both sources agree on the date, the clubs (home and away) and the score. Here they do not, so one of them has it differently. If it is the same match, link it.</p>
+      </section>
+      <section class="review-panel" aria-label="Matches needing review">
+        <h3 class="h4">Matches <span class="muted">(${r.matches.length})</span></h3>
+        ${r.pending_matches ? html`<p class="small muted">${plural(r.pending_matches, "match", "matches")} use a WhoScored score while Understat catches up.</p>` : null}
+        ${r.matches.length ? html`<p class="small secondary">Check fixtures where the scores agree but the pairing is unclear.</p>` : html`<p class="small secondary">No fixture links to review.</p>`}
         ${r.matches.map((m) => html`<div key=${m.game} class="review-row">
-          <div><b>${m.home} v ${m.away}</b> <span class="xsmall muted">· ${m.score ? m.score.join("–") : "?"} · ${m.date} (WhoScored)</span></div>
-          <${CandidateLink} item=${m} kind="matches" review=${r} onLink=${link} busy=${busy} />
+          <${MatchSourceLine} match=${m} source="WhoScored" score=${m.score?.join("–")} />
+          <${CandidateLink} item=${m} kind="matches" onLink=${link} busy=${busy} />
         </div>`)}
-      </section>` : null}
+      </section>
+      </div>` : html`<p class="small muted">An Understat snapshot is needed to compare sources for this season.</p>`}
+      ${r.conflicts?.length ? html`<details class="review-panel">
+        <summary class="small strong">Source discrepancies (${r.conflicts.length}) <span class="muted">· No action needed</span></summary>
+        <p class="small secondary">These records are kept separate and checked again when either source updates.</p>
+        ${r.conflicts.map((m) => html`<div key=${m.game} class="review-row">
+          <div class="stack" style=${{ "--gap": "4px" }}>
+            <${MatchSourceLine} match=${m} source="WhoScored" score=${m.score?.join("–")} />
+            ${m.understat.map((f) => html`<${MatchSourceLine} key=${f.id} match=${f} source="Understat" score=${f.hg == null || f.ag == null ? null : `${f.hg}–${f.ag}`} />`)}
+            <span class="small secondary">${conflictReasons[m.reason]}</span>
+          </div>
+        </div>`)}
+      </details>` : null}
       ${r.failed.length ? html`<section class="stack" style=${{ "--gap": "8px" }}>
         <h3 class="h4">Matches that could not be read (${r.failed.length})</h3>
         <p class="xsmall muted">Each is tried again by itself up to three times, half a day apart; after that it waits for you. Retry reads it next, ahead of everything else.</p>
@@ -177,14 +204,15 @@ function Review({ league, season, reloadAll }) {
 }
 
 export function EventReview({ status, meta, reload }) {
-  const items = (status.events || []).filter((e) => e.matches > 0);
+  const items = (status.events || []).filter((e) => e.matches > 0 || e.failed_n > 0);
   const needs = (e) => (e.unlinked_n || 0) + (e.matches_unlinked || 0) + (e.failed_n || 0);
   const ordered = [...items].sort((a, b) => needs(b) - needs(a) || b.season - a.season);
-  const [pick, setPick] = useState(ordered[0] ? `${ordered[0].league}:${ordered[0].season}` : "");
+  const [selection, setPick] = useState("");
   if (!items.length) return null;
+  const options = ordered.map((e) => ({ value: `${e.league}:${e.season}`, label: `${leagueName(meta.meta, e.league)} ${seasonLabel(e.season)}${needs(e) ? ` · ${needs(e)} to look at` : ""}${e.matches_conflicted ? ` · ${plural(e.matches_conflicted, "discrepancy", "discrepancies")}` : ""}` }));
+  const pick = options.some((o) => o.value === selection) ? selection : options[0].value;
   const [league, season] = pick.split(":");
-  const options = ordered.map((e) => ({ value: `${e.league}:${e.season}`, label: `${leagueName(meta.meta, e.league)} ${seasonLabel(e.season)}${needs(e) ? ` · ${needs(e)} to look at` : ""}` }));
-  return html`<${Card} title="Event data: needs your eye" sub="What the automatic matching could not place with certainty, and the matches that could not be read. Fix them here; everything is reversible."
+  return html`<${Card} title="Event data: needs your eye" sub="Review uncertain links and failed downloads. You can undo links below."
     actions=${html`<${Select} compact label="League season" value=${pick} options=${options} onChange=${setPick} />`}>
     <div class=${cls("stack")}><${Review} key=${pick} league=${league} season=${Number(season)} reloadAll=${reload} /></div>
   </${Card}>`;

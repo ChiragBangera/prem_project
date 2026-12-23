@@ -534,6 +534,12 @@ ul.plain { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
 .review-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 0; border-top: 1px solid var(--line); }
 .review-row > div:first-child { min-width: 0; flex: 1 1 260px; }
 .review-row .select { max-width: min(420px, 100%); }
+.review-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.review-panel { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); padding: 14px 16px; }
+.review-panel > p { margin: 6px 0 0; }
+.review-panel .review-row { margin-top: 10px; }
+.review-panel .review-row > .row { min-width: 0; }
+@media (max-width: 880px) { .review-columns { grid-template-columns: minmax(0, 1fr); } }
 
 /* Match, Briefing and Data: balanced rows that use a wide screen. The page may grow past the usual width, and each row picks its columns by how many cards it holds. */
 .page:has(.wide-page) { max-width: min(1760px, 100%); }
@@ -595,11 +601,19 @@ ul.plain { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
 @media (max-width: 900px) { .outcome-card { grid-template-columns: 1fr; } }
 
 /* ---- Data page: the three questions, and folded reference ---- */
-.status3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.status3 > div { padding: 18px 20px; border-left: 1px solid var(--line); }
-.status3 > div:first-child { border-left: 0; }
-.status3 p { text-wrap: pretty; }
-@media (max-width: 860px) { .status3 { grid-template-columns: minmax(0, 1fr); } .status3 > div { border-left: 0; border-top: 1px solid var(--line); } .status3 > div:first-child { border-top: 0; } }
+.source-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 16px; }
+.source-summary { padding: 4px 16px; border-left: 1px solid var(--line); }
+.source-summary:first-child { border-left: 0; padding-left: 0; }
+.source-summary h3 { margin: 0; font-size: 17px; }
+.source-summary p { margin: 6px 0 0; text-wrap: pretty; }
+.data-now { display: grid; gap: 6px; margin-top: 12px; }
+.data-now p { margin: 0; }
+.data-details > summary { flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .source-grid { grid-template-columns: minmax(0, 1fr); }
+  .source-summary { border-left: 0; border-top: 1px solid var(--line); padding: 12px 0; }
+  .source-summary:first-child { border-top: 0; padding-top: 0; }
+}
 details.fold > summary { display: flex; align-items: baseline; gap: 10px; padding: 16px 20px; cursor: pointer; list-style: none; }
 details.fold > summary::-webkit-details-marker { display: none; }
 details.fold > summary::before { content: "▸"; color: var(--ink-3); }

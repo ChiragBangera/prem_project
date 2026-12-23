@@ -147,16 +147,17 @@ export function EventData({ status, meta }) {
     ${items.length ? html`<div class="stack" style=${{ "--gap": "18px" }}>
       ${items.map((e) => {
         const run = e.status || {};
-        const total = e.total ?? run.finished_matches ?? null;
-        const state = run.running ? (demo ? "Generating now" : "Fetching now") : run.stalled ? "Stopped" : total && e.matches >= total ? "Complete" : "Partial";
+        const total = run.finished_matches ?? e.total ?? null;
+        const state = run.running ? (demo ? "Generating now" : "Fetching now") : run.stalled ? "Stopped" : total && e.matches === total ? "Caught up" : "Stored";
         return html`<div key=${e.league + e.season} class="stack" style=${{ "--gap": "6px" }}>
-          <div class="row between"><b>${leagueName(meta.meta, e.league)} ${seasonLabel(e.season)}</b><${Badge} tone=${state === "Complete" ? "good" : run.running ? "accent" : "warn"}>${state}</${Badge}></div>
-          <${Progress} done=${e.matches} total=${total || e.matches || 1} />
+          <div class="row between"><b>${leagueName(meta.meta, e.league)} ${seasonLabel(e.season)}</b><${Badge} tone=${state === "Caught up" ? "good" : run.running ? "accent" : "outline"}>${state}</${Badge}></div>
+          ${run.finished_matches && e.matches <= total ? html`<${Progress} done=${e.matches} total=${total} />` : null}
           <div class="row between xsmall muted">
-            <span>${e.matches}${total ? ` of ${total}` : ""} matches stored${run.running && run.total ? ` · this run: ${run.done || 0} of ${run.total}` : ""}${run.failed ? ` · ${run.failed} failed` : ""}</span>
+            <span>${e.matches} matches stored${run.running && run.total ? ` · this run: ${run.done || 0} of ${run.total}` : ""}${run.failed ? ` · ${run.failed} failed` : ""}</span>
             <span>${run.running ? "" : run.updated ? `Last run ${relTime(now - run.updated)}` : ""}</span>
           </div>
           ${e.linked != null ? html`<div class="xsmall muted"><b class="num">${e.linked}</b> players matched to Understat${e.unlinked_n ? `, ${e.unlinked_n} with 90+ minutes could not be matched safely and are left out` : ""}.</div>` : null}
+          ${e.pending_matches ? html`<div class="xsmall muted">${plural(e.pending_matches, "fixture")} awaiting Understat results.</div>` : null}
           ${run.last_error ? html`<div class="xsmall muted">Last error: ${run.last_error}</div>` : null}
           ${e.unlinked?.length ? html`<details class="xsmall"><summary class="muted">Players left out (link them by hand in Needs your eye, below)</summary>
             <ul class="plain">${e.unlinked.map((u) => html`<li key=${u.id}>${u.name} <span class="muted">· ${u.teams.join(" / ")} · ${Math.round(u.minutes)} min${u.candidates?.length > 1 ? " · ambiguous name" : ""}</span></li>`)}</ul></details>` : null}
