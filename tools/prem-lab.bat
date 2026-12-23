@@ -55,7 +55,7 @@ if not defined PREM where uv >NUL 2>&1 && set "PREM=uv run prem"
 if not defined PREM where prem >NUL 2>&1 && set "PREM=prem"
 if not defined PREM (
   echo Prem Lab is not installed yet. In this folder, run:  uv sync --extra events
-  echo ^(or, without uv:  py -3.14 -m venv .venv  and then  .venv\Scripts\pip install -e ".[events]"^)
+  echo ^(or, without uv:  py -3.14 -m venv .venv  and then  .venv\Scripts\python -m pip install -e ".[events]"^)
   pause
   exit /b 1
 )
@@ -83,12 +83,13 @@ if defined TOO_NEW (
   echo Prem Lab starts without it. To get it, install Python 3.14 from python.org, delete the .venv folder in this folder
   echo ^(your data is not in it^), and run these two commands here:
   echo   py -3.14 -m venv .venv
-  echo   .venv\Scripts\pip install -e ".[events]"
+  echo   .venv\Scripts\python -m pip install -e ".[events]"
   echo.
   exit /b 0
 )
+rem "python -m pip", not pip.exe: one of the packages asks for a newer pip, and on Windows pip.exe cannot replace itself while it runs
 echo Getting the packages that read WhoScored ^(once, about a minute^) ...
-if "%GET%"=="uv" (uv sync --inexact --extra events --quiet) else (.venv\Scripts\pip.exe install --quiet -e ".[events]")
+if "%GET%"=="uv" (uv sync --inexact --extra events --quiet) else (.venv\Scripts\python.exe -m pip install --quiet -e ".[events]")
 if errorlevel 1 echo That did not work, so WhoScored is not available for now. The next start tries again.
 echo.
 exit /b 0
