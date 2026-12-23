@@ -5,7 +5,7 @@ expensive results) and its life cycle (start, stop). The logic itself lives in s
 
 * shared logic: :class:`~app.workbench.seasons.Seasons` (which league season a request means), :class:`~app.workbench.ages.Ages` (dates of
   birth and how well their sources agree), :class:`~app.workbench.links.EventLinks` (WhoScored's matches, clubs and players lined up with
-  Understat's), :class:`~app.workbench.datasets.Datasets` (the scouting datasets), :class:`~app.workbench.shortlist.Shortlist` and
+  Understat's), :class:`~app.workbench.fill.Fill` (what WhoScored knows that Understat has not published), :class:`~app.workbench.datasets.Datasets` (the scouting datasets), :class:`~app.workbench.shortlist.Shortlist` and
   :class:`~app.workbench.diagnostics.Diagnostics` (the connection check);
 * one page each in :mod:`app.workbench.pages`: briefing, league, scout (and teams), player, team, compare, matches, search, dictionary, data.
 
@@ -55,6 +55,7 @@ from app.workbench.pages.search import SearchPage
 from app.workbench.pages.team import TeamPage
 from app.workbench.seasons import Seasons
 from app.workbench.favourites import Favourites
+from app.workbench.fill import Fill
 from app.workbench.shortlist import Shortlist
 
 log = logging.getLogger("prem.workbench")
@@ -100,6 +101,7 @@ class Workbench:
         # shared logic
         self.seasons = Seasons(self)
         self.ages = Ages(self)
+        self.fill = Fill(self)
         self.links = EventLinks(self)
         self.datasets = Datasets(self)
         self.shortlist = Shortlist(self)
@@ -139,11 +141,13 @@ class Workbench:
 
     async def _boot(self) -> None:
         """First thing after start: put every stored event page into the store and rebuild what older code made. Quick when nothing changed."""
+        from app.events import matchlist as ML
         from app.events import raw as R
 
         try:
             self.store.kv_set("boot:state", {"stage": "importing", "at": time.time()})
             adopted = await asyncio.to_thread(R.import_soccerdata_cache, self.store, self.settings.data_dir)
+            await asyncio.to_thread(ML.import_files, self.store, self.settings.data_dir)
             pending = await asyncio.to_thread(self.events.pending_rebuild)
             if pending:
                 self.store.kv_set("boot:state", {"stage": "rebuilding", "total": pending, "at": time.time()})

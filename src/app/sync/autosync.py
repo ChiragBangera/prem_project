@@ -418,7 +418,8 @@ class AutoSync:
             self._refresh_failed(key, code, season, down, entry, result, note=False)
             return
         try:
-            fetched = await self.wb.repo.league(code, season)
+            # with nothing stored the repository answers with a recent failure for a few minutes; the updater keeps its own, longer, count of those
+            fetched = await self.wb.repo.league(code, season, refresh=self.store.meta("league", key) is None)
         except AppError as exc:
             if exc.status == 404:
                 entry["state"] = "not available"  # the season does not exist yet (or never did): nothing to retry

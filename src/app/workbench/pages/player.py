@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from app.analytics.player_detail import player_detail
 from app.analytics.player_trend import build_trend, role_reference
 from app.analytics.similarity import similar_players
 from app.analytics.team import squad_rows
-from app.errors import AppError, NotFound
+from app.errors import AppError, DataUnavailable, NotFound
 from app.events import maps as event_maps
 from app.insights.core import dicts, rank
 from app.analytics.metrics import GROUP_LABELS
 from app.insights.player import player_insights
 from app.leagues import DEFAULT_LEAGUE, FIRST_SEASON, LEAGUES, season_label
+from app.workbench.fill import OFFSET
 from app.workbench.pages.mapdata import map_payload, xg_reader
 from app.workbench.part import Part
 
@@ -27,6 +30,7 @@ class PlayerPage(Part):
             code = located
         resolved, note = await wb.seasons.resolve(code, season)
         want = sorted(set(seasons or [resolved]))
+        player_id = await asyncio.to_thread(wb.fill.current_id, code, want[-1], player_id)
         ds, fetched = await wb.datasets.players([(code, s) for s in want])
         row = next((r for r in ds.rows if r["id"] == player_id), None)
         if row is None and not seasons:
@@ -46,6 +50,8 @@ class PlayerPage(Part):
         warnings: list[str] = []
         page = None
         try:
+            if player_id >= OFFSET:      # nobody Understat knows yet: there is no page of his to ask for
+                raise DataUnavailable("shot-by-shot finishing and earlier seasons come from Understat, which has no page for him yet.")
             page = (await self.repo.player(player_id)).data
             if not wb.favorites.known(player_id):
                 wb.favorites.put(player_id, page.favorite_position)
@@ -63,7 +69,9 @@ class PlayerPage(Part):
             mine = squad.get(player_id)
             if mine:
                 team_ctx = {"team": team_name, "chain_share": mine["chain_share"], "share_npxg": mine["share_npxg"], "share_xa": mine["share_xa"]}
-        detail = player_detail(row, page, want, team_ctx, ds.pools)
+        behind = [f.data for f in fetched if page is None or f.data.base is not None]    # the seasons his own page does not cover
+        stored = await asyncio.to_thread(self._stored_shots, behind, player_id) if behind else []
+        detail = player_detail(row, page, want, team_ctx, ds.pools, stored)
         if not detail["events"]["available"]:
             detail["events"]["stored"] = bool(self.events.seasons())  # lets the page say "not fetched for this season" only when event data exists elsewhere
         similar = similar_players(row, ds.rows, limit=8)
@@ -74,10 +82,15 @@ class PlayerPage(Part):
                 wb.enricher.schedule_ages([(row["name"], team_name)])
         return {
             "scope": {"league": code, "league_name": LEAGUES[code].name, "seasons": want, "labels": [season_label(s) for s in want], "note": note,
-                      "pool_minutes": ds.pool_minutes},
+                      "pool_minutes": ds.pool_minutes, "coverage": ls_latest.coverage},
             "meta": {**fetched[-1].meta.to_dict(), "warnings": warnings},
             "detail": detail, "similar": similar, "insights": dicts(insights), "shortlisted": player_id in wb.shortlist.ids(),
         }
+
+    def _stored_shots(self, seasons, player_id: int) -> list:
+        """His shots in the stored match pages of these seasons. Blocking."""
+        return [s for ls in seasons for page in self.wb.fill.pages(ls).values() for side in page.shots.values() for s in side
+                if s.player_id == player_id and s.result != "OwnGoal"]
 
     async def similar(self, player_id: int, league: str, seasons: list[int], *, max_age: int | None, min_age: int | None,
                       min_minutes: int | None, other_leagues: list[str], limit: int = 12) -> dict:
@@ -113,8 +126,9 @@ class PlayerPage(Part):
         wb = self.wb
         code = wb.seasons.league_code(league) if league else (await self.locate(player_id)) or DEFAULT_LEAGUE
         resolved, note = await wb.seasons.resolve(code, season)
-        fetched = await wb.seasons.load(code, resolved)
+        fetched = await wb.seasons.full(code, resolved)
         ls = fetched.data
+        player_id = await asyncio.to_thread(wb.fill.current_id, code, resolved, player_id)
         key = ("player-maps", code, resolved, player_id, last)
         version = (self.events.version(code, resolved), self.repo.version("league", f"{code}:{resolved}"), self.repo.epochs.get("match", 0))
 
@@ -130,7 +144,7 @@ class PlayerPage(Part):
             log = log[-last:] if last else log
             if not log:
                 return {"available": False, "reason": "He has no matches in the event data."}
-            fixtures = info["fixtures"]
+            fixtures = info["all_fixtures"]
             listing = []
             for i, r in enumerate(log):
                 f = fixtures.get(r["game"])
@@ -151,6 +165,7 @@ class PlayerPage(Part):
         code = wb.seasons.league_code(league) if league else (await self.locate(player_id)) or DEFAULT_LEAGUE
         resolved, note = await wb.seasons.resolve(code, season)
         ds, fetched = await wb.datasets.players([(code, resolved)])
+        player_id = await asyncio.to_thread(wb.fill.current_id, code, resolved, player_id)
         row = next((r for r in ds.rows if r["id"] == player_id), None)
         if row is None:
             raise NotFound(f"Player {player_id} has no minutes in {code} for {season_label(resolved)}.", hint="Pick another season, or another league if he moved.")
@@ -159,8 +174,8 @@ class PlayerPage(Part):
         version = (wb.seasons.version((code, resolved)), self.events.version(code, resolved), self.repo.epochs.get("match", 0))
 
         def compute():
-            pages = wb.matchbook.pages(ls)
-            info = wb.links.for_season(ls, pages)
+            pages = wb.fill.pages(ls)
+            info = wb.links.for_season(ls)
             out = build_trend(player_id, ls, pages, group=row["group"], name=row["name"], team=row["team"], event_counters=self._event_reader(info, player_id, code, resolved))
             if out["available"]:
                 out["reference"] = role_reference(ds.rows, row["group"], out["keys"])
@@ -168,7 +183,7 @@ class PlayerPage(Part):
 
         out = await wb.memo(key, version, compute)
         return {
-            "scope": {"league": code, "league_name": LEAGUES[code].name, "season": resolved, "label": season_label(resolved), "note": note},
+            "scope": {"league": code, "league_name": LEAGUES[code].name, "season": resolved, "label": season_label(resolved), "note": note, "coverage": ls.coverage},
             "player": {"id": player_id, "name": row["name"], "team": row["team"], "group": row["group"], "group_label": GROUP_LABELS.get(row["group"], row["group"]),
                        "pool_n": ds.group_sizes.get(row["group"], 0), "pool_minutes": ds.pool_minutes, "games": row["games"], "minutes": row["minutes"]},
             "meta": fetched[0].meta.to_dict(), **out,
@@ -178,7 +193,7 @@ class PlayerPage(Part):
         """``fixture id -> his event counters in that match``; ``None`` where the match has no event data, or he could not be matched to it."""
         if info is None:
             return None
-        games = {fixture.id: game for game, fixture in info["fixtures"].items()}
+        games = {fixture.id: game for game, fixture in info["all_fixtures"].items()}
         wid = info["players"].get(player_id)
 
         def read(fixture_id: int) -> dict | None:

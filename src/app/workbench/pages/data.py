@@ -56,6 +56,8 @@ class DataPage(Part):
             meta = self.store.meta("league", f"{code}:{season}")
             row: dict = {"league": code, "season": season, "label": season_label(season), "league_state": None if meta is None else ("final" if meta[2] else "live"),
                          "fetched_at": None if meta is None else meta[0], "played": None, "pages": None, "events": len(self.events.match_ids(code, season)), "squads": None}
+            whole = wb.fill.cached(code, season)
+            row["finished"] = None if whole is None else whole.n_played + len(wb.fill.results(whole))    # by either source
             ls = self.repo.cached_league(code, season) if meta is not None else None
             if ls is not None:
                 row["played"] = ls.n_played

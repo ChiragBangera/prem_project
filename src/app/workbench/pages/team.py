@@ -46,7 +46,7 @@ class TeamPage(Part):
         return [s for s in self.managers if s.get("league") == league and s.get("team") == team]
 
     async def page(self, league: str, season, team: str) -> dict:
-        code, _s, fetched, scope = await self.wb.seasons.scope(league, season)
+        code, _s, fetched, scope = await self.wb.seasons.scope(league, season, full=True)
         ls = fetched.data
         t = find_team(ls, team)
         profile = team_profile(ls, t.name, eras=self.eras_for(code, t.name))
@@ -71,7 +71,7 @@ class TeamPage(Part):
         async def one(season: int):
             base = {"season": season, "label": season_label(season)}
             try:
-                fetched = await wb.seasons.load(code, season)
+                fetched = await wb.seasons.full(code, season)
             except AppError as exc:
                 return {**base, "available": False, "reason": exc.message}, None
             try:
@@ -143,7 +143,7 @@ class TeamPage(Part):
         if venue not in ("all", "h", "a"):
             raise BadRequest("venue must be 'all', 'h' or 'a'.")
         wb = self.wb
-        code, s, fetched, scope = await wb.seasons.scope(league, season)
+        code, s, fetched, scope = await wb.seasons.scope(league, season, full=True)
         ls = fetched.data
         t = find_team(ls, team)
         key = ("team-maps", code, s, t.name, venue, last)
@@ -161,7 +161,7 @@ class TeamPage(Part):
             if not log:
                 return {"available": False, "reason": "No matches fit those filters."}
             games = [(i, r["game"]) for i, r in enumerate(log)]
-            fixtures = info["fixtures"]
+            fixtures = info["all_fixtures"]
             listing = [{"i": i, "game": r["game"], "date": r["date"], "opp": info["alias"].get(r["opp"], r["opp"]), "home": r["home"], "gf": r["gf"], "ga": r["ga"],
                         "match_id": fixtures[r["game"]].id if r["game"] in fixtures else None} for i, r in enumerate(log)]
             out = map_payload(self.events, code, s, games, event_maps.Selection(team=ws), team=ws, xg_of=xg_reader(info, self.matchbook.pages(ls)),
@@ -175,12 +175,12 @@ class TeamPage(Part):
 
     async def shots(self, league: str, season, team: str, *, venue: str = "all", last: int | None = None) -> dict:
         """The team's shots and the shots it faced, from the stored Understat match pages: position, xG, result, scorer."""
-        code, s, fetched, scope = await self.wb.seasons.scope(league, season)
+        code, s, fetched, scope = await self.wb.seasons.scope(league, season, full=True)
         ls = fetched.data
         t = find_team(ls, team)
 
         def compute():
-            pages = self.matchbook.pages(ls)
+            pages = self.wb.fill.pages(ls)
             mine = [f for f in sorted(ls.fixtures, key=lambda f: (f.dt, f.id)) if f.played and t.name in (f.home, f.away) and f.id in pages]
             mine = [f for f in mine if venue == "all" or (venue == "h") == (f.home == t.name)]
             mine = mine[-last:] if last else mine
@@ -198,16 +198,16 @@ class TeamPage(Part):
                     for_.append(row(sh, f))
                 for sh in pages[f.id].shots.get("a" if side == "h" else "h", []):
                     against.append(row(sh, f))
-            have, total = self.matchbook.coverage(ls, pages)
-            return {"for": for_, "against": against, "games": games, "matches": len(mine), "coverage": [have, total]}
+            return {"for": for_, "against": against, "games": games, "matches": len(mine), "coverage": [len(pages), sum(1 for f in ls.fixtures if f.played)]}
 
-        out = await self.wb.memo(("team-shots", code, s, t.name, venue, last), (self.repo.version("league", f"{code}:{s}"), self.repo.epochs.get("match", 0)), compute)
+        version = (self.repo.version("league", f"{code}:{s}"), self.repo.epochs.get("match", 0), self.events.version(code, s))
+        out = await self.wb.memo(("team-shots", code, s, t.name, venue, last), version, compute)
         return {"scope": scope, "team": t.name, **out}
 
     async def matches(self, league: str, season, team: str) -> dict:
         """One team's season match by match: result, the chances, and (where event data exists) possession, passing and pressing in that match."""
         wb = self.wb
-        code, s, fetched, scope = await wb.seasons.scope(league, season)
+        code, s, fetched, scope = await wb.seasons.scope(league, season, full=True)
         ls = fetched.data
         t = find_team(ls, team)
 
@@ -219,7 +219,7 @@ class TeamPage(Part):
                 ws = next((w for w, us in info["alias"].items() if us == t.name), None)
                 agg = info["agg"]["teams"].get(ws) if ws else None
                 for r in (agg["log"] if agg else []):
-                    f = info["fixtures"].get(r["game"])
+                    f = info["all_fixtures"].get(r["game"])
                     if f is not None:
                         c, a = r["c"], r["a"]
                         pf, pa = c.get("passes", 0), a.get("passes", 0)

@@ -10,7 +10,7 @@ from app.workbench.part import Part
 class ComparePage(Part):
     async def players(self, ids: list[int], league: str, season) -> dict:
         wb = self.wb
-        code, s, _fetched, scope = await wb.seasons.scope(league, season)
+        code, s, _fetched, scope = await wb.seasons.scope(league, season, full=True)
         ds, _ = await wb.datasets.players([(code, s)])
         by_id = {r["id"]: r for r in ds.rows}
         missing = [i for i in ids if i not in by_id]
@@ -23,7 +23,7 @@ class ComparePage(Part):
         return result
 
     async def teams(self, league: str, season, a: str, b: str) -> dict:
-        _code, _s, fetched, scope = await self.wb.seasons.scope(league, season)
+        _code, _s, fetched, scope = await self.wb.seasons.scope(league, season, full=True)
         result = compare_engine.compare_teams(fetched.data, a, b)
         result["scope"] = scope
         return result

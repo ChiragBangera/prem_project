@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
-from datetime import date
 
 from app.analytics import matchsum
 from app.analytics.live_page import live_match_page, live_report, score
 from app.data import matchclock
+from app.data.models import Fixture, LeagueSeason
 from app.analytics.match import match_report
 from app.analytics.match_centre import CENTRE_VERSION, attach_xg, build_centre
 from app.analytics.match_players import build_match_players
-from app.data.people import plays_for
 from app.data.repository import Meta
 from app.errors import BadRequest, NotFound
 from app.events import ledger
@@ -25,10 +25,6 @@ from app.workbench.part import Part
 
 
 class MatchesPage(Part):
-    def __init__(self, wb) -> None:
-        super().__init__(wb)
-        self._stored: dict[tuple[str, int], tuple[tuple, dict[int, int]]] = {}
-
     async def season(self, league: str, season) -> dict:
         """Every fixture by matchweek, each with its score, who scored, and the numbers behind the result."""
         code, s, fetched, scope = await self.wb.seasons.scope(league, season)
@@ -189,30 +185,13 @@ class MatchesPage(Part):
                 "score": str(doc.get("score") or ""), "stored_later": True}
 
     def stored_games(self, ls) -> dict[int, int]:
-        """``Understat fixture id -> WhoScored match`` for finished matches that are stored but that Understat has not published
-        (it publishes late, or is down: in October 2026 for a month). The match is the fixture when it has the same two clubs, home
-        with home, within a day of the fixture's date, and no other stored match fits. Remembered until either side changes."""
-        code, season = ls.league, ls.season
-        version = (self.events.version(code, season), self.repo.version("league", f"{code}:{season}"), self.repo.epochs.get("match", 0))
-        hit = self._stored.get((code, season))
-        if hit is not None and hit[0] == version:
-            return hit[1]
-        out: dict[int, int] = {}
-        info = self.wb.links.for_season(ls, self.matchbook.pages(ls))
-        if info is not None:
-            alias, linked = info["alias"], set(info["fixtures"])
-            waiting = [f for f in ls.fixtures if not f.played]
-            agg = self.events.season(code, season)
-            for team in agg["teams"].values():
-                for row in team["log"]:
-                    if not row["home"] or row["game"] in linked:
-                        continue
-                    home, away = alias.get(team["name"], team["name"]), alias.get(row["opp"], row["opp"])
-                    fits = [f for f in waiting if plays_for([home], [f.home]) and plays_for([away], [f.away]) and _near(row["date"], f.date)]
-                    if len(fits) == 1 and fits[0].id not in out:
-                        out[fits[0].id] = row["game"]
-        self._stored[(code, season)] = (version, out)
-        return out
+        """Understat fixture ID to finished WhoScored match while Understat's result is pending."""
+        info = self.wb.links.for_season(ls)
+        return info["pending_fixtures"] if info else {}
+
+    def event_results(self, ls: LeagueSeason) -> list[Fixture]:
+        """Confirmed WhoScored scores of fixtures that are still unpublished in Understat (see :meth:`app.workbench.fill.Fill.results`)."""
+        return list(self.wb.fill.results(ls).values())
 
     def _links(self, ls) -> tuple[dict[int, int], dict[int, int]]:
         """``(WhoScored player id -> Understat id, Understat id -> WhoScored id)`` for a season, from the links already made."""
@@ -300,11 +279,12 @@ class MatchesPage(Part):
                 nxt = {"at": max(ht if note.get("moment") != "ht" else float(note.get("at", now)) + matchclock.HT_RETRY, now), "moment": "ht"}
             elif now < kickoff + FT_GIVE_UP:
                 nxt = {"at": max(ft, now) if note.get("moment") != "ft" else max(now, float(note.get("at", now)) + ft_retry(kickoff, now)), "moment": "ft"}
-        phase = ("full_time" if read and read["final"] and not fixture.played    # the page beats the clock, both ways
+        listed = None if fixture.played else (await asyncio.to_thread(wb.fill.results, fetched.data)).get(match_id)   # the score, before the match itself is read
+        phase = ("full_time" if not fixture.played and (listed or (read and read["final"]))    # the page beats the clock, both ways
                  else "second_half" if self._still_playing_note(fixture, note, now) else matchclock.phase(fixture, now))
         return {"scope": scope, "fixture": self.card(fixture, {}, {}), "phase": phase, "now": now,
                 "events_on": events_on, "followed": followed, "favourite": {"home": wb.favourites.follows(code, fixture.home), "away": wb.favourites.follows(code, fixture.away)},
-                "read": read, "next_read": nxt, "overdue": kickoff is not None and now > kickoff + UNDERSTAT_OVERDUE}
+                "read": read, "result": None if listed is None else [listed.hg, listed.ag], "next_read": nxt, "overdue": kickoff is not None and now > kickoff + UNDERSTAT_OVERDUE}
 
     # ------------------------------------------------------------------ the numbers behind each fixture (also used by the briefing)
 
@@ -357,9 +337,9 @@ class MatchesPage(Part):
                 a, b = (gold["teams"][1], gold["teams"][0]) if flip else (gold["teams"][0], gold["teams"][1])
                 out.setdefault(fixture.id, {})["stats"] = _team_stats(a, b)
         by_id = {f.id: f for f in ls.fixtures}
-        for fid in self.stored_games(ls):   # finished and stored, not yet published by Understat
+        for fid, game in self.stored_games(ls).items():
             src = self._live_source(ls, by_id[fid])
-            if src is None or not src["gold"]:
+            if src is None or src["game"] != game or not src["final"] or not src["gold"]:
                 continue
             fixture, page = self._live_page(ls, by_id[fid], ls.season, src)
             shots = {side: [x for x in page.shots.get(side, []) if x.result != "OwnGoal"] for side in ("h", "a")}
@@ -369,17 +349,12 @@ class MatchesPage(Part):
                 "shots": {side: len(v) for side, v in shots.items()}, "sot": {side: sum(x.result in matchsum.ON_TARGET for x in v) for side, v in shots.items()},
                 "stats": _team_stats(*_sides(src["gold"])),
             }
+        for fid, f in self.wb.fill.results(ls).items():   # over by WhoScored's match list, its page not read yet: the score alone
+            out.setdefault(fid, {"result": {"hg": f.hg, "ag": f.ag, "source": "whoscored", "at": None}})
         return out
 
 
 UNDERSTAT_OVERDUE = 2 * 86400.0   # Understat usually has a match within hours; after this long the page stops saying "shortly"
-
-
-def _near(a: str, b: str) -> bool:
-    try:
-        return abs((date.fromisoformat(str(a)[:10]) - date.fromisoformat(str(b)[:10])).days) <= 1
-    except ValueError:
-        return False
 
 
 LIVE_STATS = (("goals", "Goals"), ("shots", "Shots"), ("sot", "On target"), ("bigch", "Big chances"), ("passes", "Passes"), ("pass_f3", "Passes into the final third"),

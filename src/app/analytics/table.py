@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Sequence
 
-from app.data.models import LeagueSeason, Team, TeamMatch
+from app.data.models import Fixture, LeagueSeason, Team, TeamMatch
 from app.stats import percentile_rank, safe_div
 
 FORM_LENGTH = 5
@@ -100,6 +100,42 @@ def summarize(team: Team, matches: Sequence[TeamMatch]) -> dict:
 
 def _sort_key(row: dict):
     return (-row["pts"], -row["gd"], -row["gf"], row["team"])
+
+
+def results_table(
+    ls: LeagueSeason, matches: Sequence[Fixture], *, venue: str = "all", last_n: int | None = None,
+    date_from: str | None = None, date_to: str | None = None,
+) -> list[dict]:
+    """Standings and form from confirmed scores, independent of chance metrics."""
+    by_team: dict[str, list[tuple[Fixture, str, int, int]]] = {name: [] for name in ls.teams}
+    short = {name: team.short for name, team in ls.teams.items()}
+    for f in sorted(matches, key=lambda f: (f.dt, f.id)):
+        if f.hg is None or f.ag is None:
+            continue
+        by_team.setdefault(f.home, []).append((f, "h", f.hg, f.ag))
+        by_team.setdefault(f.away, []).append((f, "a", f.ag, f.hg))
+        short.setdefault(f.home, f.home_short)
+        short.setdefault(f.away, f.away_short)
+
+    rows = []
+    for name, games in by_team.items():
+        chosen = [(gf, ga) for f, side, gf, ga in games if (venue == "all" or side == venue)
+                  and (not date_from or f.date >= date_from) and (not date_to or f.date <= date_to)]
+        if last_n:
+            chosen = chosen[-last_n:]
+        if not chosen and (venue != "all" or games):
+            continue
+        form = ["w" if gf > ga else "d" if gf == ga else "l" for gf, ga in chosen]
+        w, d = form.count("w"), form.count("d")
+        gf, ga = sum(g[0] for g in chosen), sum(g[1] for g in chosen)
+        rows.append({
+            "team": name, "short": short[name], "played": len(chosen), "w": w, "d": d, "l": form.count("l"),
+            "gf": gf, "ga": ga, "gd": gf - ga, "pts": 3 * w + d, "form": form[-FORM_LENGTH:],
+        })
+    rows.sort(key=_sort_key)
+    for rank, row in enumerate(rows, start=1):
+        row["rank"] = rank
+    return rows
 
 
 def compute_table(

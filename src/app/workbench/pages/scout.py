@@ -10,7 +10,14 @@ from collections.abc import Sequence
 from app.insights.core import dicts, rank
 from app.insights.player import scouting_highlights
 from app.leagues import LEAGUES, season_label
+from app.workbench.fill import OFFSET
 from app.workbench.part import Part
+
+
+def _coverage(fetched) -> dict | None:
+    """What the season on screen rests on when Understat is not all there is of it (see :mod:`app.workbench.fill`); for several, the one furthest behind."""
+    found = [f.data.coverage for f in fetched if f.data.coverage]
+    return max(found, key=lambda c: (c["added"], c["newer"])) if found else None
 
 
 def compact_row(row: dict, keys: list[str]) -> dict:
@@ -43,14 +50,15 @@ class ScoutPage(Part):
             if not self.settings.demo and not wb.enricher.squads_pending(targets):
                 unknown = sorted((r for r in ds.rows if r["age"] is None), key=lambda r: -r["minutes"])
                 wb.enricher.schedule_ages((r["name"], r["teams"][0] if r["teams"] else None) for r in unknown)
-            wb.enricher.schedule_roles([r["id"] for r in in_pool if r["group_source"] == "inferred"], limit=120)
+            # positions come from a player's own Understat page: those only WhoScored has seen have none to ask for
+            wb.enricher.schedule_roles([r["id"] for r in in_pool if r["group_source"] == "inferred" and r["id"] < OFFSET], limit=120)
 
         return {
             "scope": {
                 "leagues": sorted({c for c, _ in targets}), "seasons": sorted({s for _, s in targets}),
                 "labels": [season_label(s) for s in sorted({s for _, s in targets})], "notes": notes,
                 "pool_minutes": ds.pool_minutes, "ev_pool_minutes": ds.ev_pool_minutes, "group_sizes": ds.group_sizes, "n": len(rows),
-                "age_reference": ds.age_reference,
+                "age_reference": ds.age_reference, "coverage": _coverage(fetched),
             },
             "meta": {"stale": any(f.meta.stale for f in fetched), "source": fetched[0].meta.source,
                      "fetched_at": fetched[0].meta.to_dict()["fetched_at"], "errors": [f.meta.error for f in fetched if f.meta.error]},
@@ -71,7 +79,7 @@ class ScoutPage(Part):
         rows = [{**{k: v for k, v in r.items() if k not in ("values", "pct")}, "v": [r["values"].get(k) for k in keys], "p": [None if r["pct"].get(k) is None else round(r["pct"][k]) for k in keys]} for r in ds.rows]
         return {
             "scope": {"leagues": sorted({c for c, _ in targets}), "seasons": sorted({s for _, s in targets}), "labels": [season_label(s) for s in sorted({s for _, s in targets})],
-                      "notes": notes, "pools": ds.pools, "n": len(rows), "league_names": {c: cfg[c].name for c in cfg}},
+                      "notes": notes, "coverage": _coverage(fetched), "pools": ds.pools, "n": len(rows), "league_names": {c: cfg[c].name for c in cfg}},
             "meta": {"stale": any(f.meta.stale for f in fetched), "errors": [f.meta.error for f in fetched if f.meta.error]},
             "coverage": ds.coverage, "keys": keys, "rows": rows,
         }

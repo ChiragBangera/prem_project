@@ -114,7 +114,7 @@ class Repository:
         self._weights: dict[tuple[str, str], int] = {}
         self._budget = memory_budget
         self._inflight: dict[tuple[str, str], asyncio.Task] = {}
-        self._held: dict[tuple[str, str], tuple[float, str]] = {}   # a refresh that failed: (ask again after, why)
+        self._held: dict[tuple[str, str], tuple[float, str, AppError | None]] = {}   # a read that failed: (ask again after, why, the error when nothing is stored)
         self.epochs: dict[str, int] = {}  # kind -> how many payloads of that kind were stored since start (a cheap "something changed" token)
 
     # ------------------------------------------------------------------ public API
@@ -326,11 +326,16 @@ class Repository:
 
         # A refresh of this failed a moment ago: every page that needs the table would ask the source again (and wait for it) while it is
         # down. One open Briefing made about 130 requests that way. The stored copy is served with the same reason until the hold ends.
+        # With nothing stored the same error comes back at once, instead of after another request.
         held = self._held.get((kind, key))
-        if entry is not None and held is not None and not force:
+        if held is not None and not force and not (entry is None and refresh):
             if self._clock() < held[0]:
-                return Fetched(entry.value, Meta(entry.source, entry.fetched_at, stale=True, error=held[1]))
-            del self._held[(kind, key)]
+                if entry is None and held[2] is not None:
+                    raise held[2]
+                if entry is not None:
+                    return Fetched(entry.value, Meta(entry.source, entry.fetched_at, stale=True, error=held[1]))
+            else:
+                del self._held[(kind, key)]
 
         task = self._inflight.get((kind, key))
         if task is None:
@@ -347,10 +352,13 @@ class Repository:
             if entry is not None:
                 reason = "Refresh is taking too long; showing cached data." if isinstance(exc, asyncio.TimeoutError) else str(exc)
                 if not isinstance(exc, asyncio.TimeoutError):   # a slow refresh is still running and may yet land: only a failed one is held
-                    self._held[(kind, key)] = (self._clock() + REFRESH_HOLD, reason)
+                    self._held[(kind, key)] = (self._clock() + REFRESH_HOLD, reason, None)
                 return Fetched(entry.value, Meta(entry.source, entry.fetched_at, stale=True, error=reason))
             if isinstance(exc, AppError):
-                raise self._translate(exc, kind, key) from exc
+                told = self._translate(exc, kind, key)
+                if kind == "league" and not isinstance(told, NotFound):    # a season's table is asked for by every page; anything else only by its own
+                    self._held[(kind, key)] = (self._clock() + REFRESH_HOLD, told.message, told)
+                raise told from exc
             raise UpstreamError(f"Could not read the {kind} data for {key}: {exc}") from exc
         return Fetched(new_entry.value, Meta(new_entry.source, new_entry.fetched_at, complete=new_entry.complete))
 
