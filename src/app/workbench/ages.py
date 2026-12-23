@@ -81,28 +81,31 @@ class Ages(Part):
     def linked_roster(self, code: str, season: int, players=None) -> tuple[dict[int, dict], list[dict]]:
         """``({Understat id: squad-list player}, squad-list players matched to nobody)``, remembered until either side changes.
 
-        ``players`` are the league season's players; left out, they are read from the local cache (so call it from a thread).
+        ``players`` are the league season's players, those only WhoScored has seen included; left out, they are read from this computer (so
+        call it from a thread).
         """
-        key = f"{code}:{season}"
         rosters = self.wb.rosters
-        version = (rosters.fetched_at(code, season), self.repo.version("league", key))
+        version = (rosters.fetched_at(code, season), *self._season_version(code, season))
         hit = self._roster_links.get((code, season))
         if hit is None or hit[0] != version:
             body = rosters.cached(code, season)
             if body is None:
                 return {}, []
             if players is None:
-                league = self.repo.cached_league(code, season)
+                league = self.wb.fill.cached(code, season)
                 if league is None:
                     return {}, []
-                players = league.players
+                players = self.wb.fill.full(league).players
             hit = self._roster_links[(code, season)] = (version, link_roster(body, players))
         return hit[1]
 
+    def _season_version(self, code: str, season: int) -> tuple:
+        """Changes when the players of a league season may have: Understat's table, or a match only WhoScored has."""
+        return self.repo.version("league", f"{code}:{season}"), self.events.version(code, season)
+
     def roster_version(self) -> tuple:
         """A cheap token that changes when any stored squad list, or the league season it is matched against, does."""
-        stamp = self.wb.rosters.stamp()
-        return stamp, tuple(self.repo.version("league", key) for key, _fetched, _complete in stamp)
+        return self.wb.rosters.stamp(), tuple(self._season_version(*key) for key in self.wb.rosters.seasons())
 
     def roster_dobs(self) -> dict[int, str]:
         """Understat player id -> exact date of birth, from every squad list on this computer, each matched within its own league season.
@@ -124,7 +127,7 @@ class Ages(Part):
         return index
 
     def _audit(self, league: str, season: int, fetched) -> dict:
-        """How well one squad list matched Understat's players, and where Wikidata (when it is sure of the club) disagrees."""
+        """How well one squad list matched the season's players, and where Wikidata (when it is sure of the club) disagrees."""
         players = fetched.data.players
         linked, _unmatched = self.linked_roster(league, season, players)
         reference = min(self.today, date(season + 1, 6, 30))
@@ -145,7 +148,7 @@ class Ages(Part):
                 "compared": compared, "disagree": len(disagree), "blank": sum(x["blank"] for x in disagree), "disagree_examples": disagree[:6]}
 
     async def status(self) -> list[dict]:
-        """Per stored squad list: what it holds, how well it matched Understat's players, and what is left. Reads only what is stored."""
+        """Per stored squad list: what it holds, how well it matched the season's players, and what is left. Reads only what is stored."""
         rosters = self.wb.rosters
         out = []
         token = self.roster_version()
@@ -157,10 +160,11 @@ class Ages(Part):
                            "fetched": body["fetched"], "pending": [t["name"] for t in body.get("pending", [])], "final": rosters.is_final(season), "sparse": bool(body.get("sparse")),
                            "median_squad": sorted(len(t["players"]) for t in body["teams"])[len(body["teams"]) // 2],
                            "players_total": None, "linked": None, "regulars": None, "regulars_linked": None, "missing": [], "compared": 0, "disagree": 0, "blank": 0, "disagree_examples": []}
-            if self.store.meta("league", f"{league}:{season}") is not None:   # only from the cache: this must never go to the network
+            stored = self.store.meta("league", f"{league}:{season}") is not None or self.events.match_list(league, season) is not None
+            if stored:   # only from this computer: this must never go to the network
                 try:
-                    fetched = await self.wb.seasons.load(league, season)
-                    version = (rosters.fetched_at(league, season), self.repo.version("league", f"{league}:{season}"), token, self.wb.enricher.epoch)
+                    fetched = await self.wb.seasons.full(league, season)
+                    version = (rosters.fetched_at(league, season), *self._season_version(league, season), token, self.wb.enricher.epoch)
                     entry.update(await self.wb.memo(("roster-audit", league, season), version, partial(self._audit, league, season, fetched)))
                 except AppError:
                     pass

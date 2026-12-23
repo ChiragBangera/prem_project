@@ -58,6 +58,8 @@ class Settings:
     auto_longest_sleep: float = 24 * 3600.0   # a fallback when nothing at all is due (each league table is still read twice a day)
     auto_first_delay: float = 10.0
     page_pace: float = 1.5            # seconds between two Understat match pages fetched in the background (one at a time)
+    combine_sources: bool = True     # count WhoScored's newer matches in a season Understat has but is behind on (see workbench/fill.py). Off: those
+                                     # totals and form stay Understat's own. A season Understat never gave is WhoScored's either way
     demo_events: bool = False        # in demo mode, fill the event store with synthetic matches in the background (see sync/demofeed.py)
 
     @property
@@ -69,7 +71,7 @@ class Settings:
         demo, offline = _flag("PREM_DEMO"), _flag("PREM_OFFLINE")
         auto_events = os.getenv("PREM_AUTO_EVENTS")
         return cls(
-            demo=demo, offline=offline,
+            demo=demo, offline=offline, combine_sources=os.getenv("PREM_COMBINE_SOURCES", "1").strip().lower() not in {"0", "false", "no", "off"},
             demo_events=demo and os.getenv("PREM_DEMO_EVENTS", "1").strip().lower() not in {"0", "false", "no", "off"},
             auto=os.getenv("PREM_AUTO", "1").strip().lower() not in {"0", "false", "no", "off"} and not demo and not offline,
             auto_events=None if auto_events is None else auto_events.strip().lower() in {"1", "true", "yes", "on"},

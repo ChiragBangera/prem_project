@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.errors import AppError
+from app.events import matchlist as ML
 from app.leagues import fold
 from app.workbench.part import Part
 
@@ -19,10 +20,9 @@ class SearchPage(Part):
 
     async def index(self) -> tuple[list[dict], list[dict]]:
         """Every player and team of the two newest cached seasons of each league, as search rows. Rebuilt when a league season changes."""
-        cached = self.repo.cached_leagues()
-        latest: dict[str, list[int]] = {}
-        for item in cached:
-            latest.setdefault(item["league"], []).append(item["season"])
+        latest: dict[str, set[int]] = {}
+        for league, season in {*((item["league"], item["season"]) for item in self.repo.cached_leagues()), *ML.seasons(self.store)}:
+            latest.setdefault(league, set()).add(season)
         keep = [(lg, s) for lg, seasons in latest.items() for s in sorted(seasons, reverse=True)[:2]]
         token = tuple(sorted(keep)) + self.wb.seasons.version(*keep)
         if self._index is not None and self._index[0] == token:
@@ -31,7 +31,7 @@ class SearchPage(Part):
         teams: dict[tuple[str, str], dict] = {}
         for league, season in sorted(keep, key=lambda t: t[1]):  # newest season last, so it wins
             try:
-                ls = (await self.wb.seasons.load(league, season)).data
+                ls = (await self.wb.seasons.full(league, season)).data
             except AppError:
                 continue
             for team in ls.teams.values():

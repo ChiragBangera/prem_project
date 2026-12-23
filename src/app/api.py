@@ -323,7 +323,7 @@ def create_app(settings: Settings | None = None, *, provider=None, today: date |
 
     @app.get("/api/shortlist")
     async def shortlist(request: Request):
-        return ok({"items": wb(request).shortlist.items()})
+        return ok({"items": await asyncio.to_thread(wb(request).shortlist.items)})
 
     @app.put("/api/shortlist/{player_id}")
     async def shortlist_put(request: Request, player_id: int, item: ShortlistItem):

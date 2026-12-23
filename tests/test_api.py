@@ -69,6 +69,10 @@ def test_unknown_routes_and_bad_params_use_the_error_format(client):
     assert bad.status_code == 422 and bad.json()["error"] == "invalid_parameters" and "Unknown league" in bad.json()["message"]
     assert get(client, "/api/league", venue="sideways").status_code == 422
     assert get(client, "/api/players", min_minutes="lots").status_code == 422
+    for season in ("latest-typo", "2020.5"):
+        response = get(client, "/api/league", season=season)
+        assert response.status_code == 422
+        assert "season" in response.json()["message"].lower()
 
 
 def test_json_cleaning_handles_numpy_and_nan():
