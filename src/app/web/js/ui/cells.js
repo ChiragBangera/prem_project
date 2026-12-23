@@ -1,6 +1,7 @@
 // Table cells shared by Scout, Teams, the team page and the shortlist.
 import { html } from "../lib/html.js";
 import { cls, nf } from "../lib/format.js";
+import { Icon } from "../lib/icons.js";
 import { tooltip, Tip } from "../lib/tooltip.js";
 import { seqColor } from "../charts/core.js";
 import { blank, fmtMetric, fmtPct } from "../lib/metricfmt.js";
@@ -49,7 +50,8 @@ export function PlayerCell({ row, season, picked, onPick, ctx }) {
     ${onPick ? html`<input type="checkbox" class="pick" aria-label=${`Select ${row.name} to compare`} checked=${picked} onClick=${(e) => e.stopPropagation()} onChange=${(e) => onPick(row.id, e.target.checked)} />` : null}
     <${Star} player=${row} />
     <a class="cell-player" href=${playerHref(row.id, { league: row.league, season: row.seasons?.length === 1 ? row.seasons[0] : season })}>
-      <span class="name">${row.name}${row.in_pool === false ? html` <span class="badge outline" title="Fewer minutes than the role pool uses for rankings">Small sample</span>` : null}</span>
+      ${/* a mark, not a word: "Small sample" was cut to "…" beside most names, and early in a season nearly every row has it */""}
+      <span class="name">${row.name}${row.in_pool === false ? html` <span class="few-min" role="img" aria-label="Small sample" title="Small sample: fewer minutes than the role pool uses for rankings"><${Icon} name="clock" size="sm" /></span>` : null}</span>
       <span class="sub">${sub}${age ? html` · ${age}` : null}</span>
     </a>
   </div>`;

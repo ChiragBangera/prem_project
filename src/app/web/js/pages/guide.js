@@ -13,7 +13,7 @@ export default function Guide() {
         <p><b>Blue</b> means above expectation and <b>orange</b> means below. Neither is good or bad on its own: a team with far more points than its chances deserve is blue, and that is usually luck that fades.</p>
         <p><b>Percentile bars</b> always read higher is better. 50 is average, 90 is better than nine in ten comparable players or teams.</p>
         <p><b>Shaded cells</b> in a table (Scout, Teams, a squad, a match's players, the shortlist, the league table) work the same way: the darker the cell, the higher it ranks among comparable players or teams; an orange cell is in the bottom 15%. A grey bar or an unshaded cell is a matter of style, where neither end is better.</p>
-        <p><b>Small sample</b> means few minutes or games. Treat those numbers as a hint, not a verdict.</p>
+        <p><b>Small sample</b> (in the player tables a small clock beside the name) means few minutes or games. Treat those numbers as a hint, not a verdict.</p>
       </div>
     </${Card}>
     <${Card} title="Pitch drawings">
