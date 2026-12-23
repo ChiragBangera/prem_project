@@ -28,7 +28,7 @@ from app.metrics.player import PLAYER_METRICS
 from app.metrics.registry import SEASON_LONG, Metric
 
 from .matchsum import player_shots
-from .players import SHOT_FIELDS, WINDOW, Merged, applies, raw_frame
+from .players import SHOT_FIELDS, WINDOW, Merged, add_running, applies, raw_frame
 from .table import compute_table
 
 FORM_WINDOW = 5                 # appearances behind the "form" line
@@ -109,7 +109,7 @@ def his_matches(player_id: int, ls: LeagueSeason, pages: dict[int, MatchPage]) -
 # ---------------------------------------------------------------------- counters of one match, and sums of them
 
 
-def _match_row(base: Merged, fixture: Fixture, page: MatchPage | None, entry: RosterEntry | None, events: dict | None) -> Merged:
+def _match_row(base: Merged, fixture: Fixture, page: MatchPage | None, entry: RosterEntry | None, events: dict | None, running: dict | None = None) -> Merged:
     """The counters of one match in the shape the season dataset adds up, so the same frame and the same formulas apply."""
     row = Merged(base.id, base.name, list(base.teams), base.league, [base.seasons[0]], base.position, available=90, shots=None, starts=0)
     if page is None:
@@ -131,6 +131,8 @@ def _match_row(base: Merged, fixture: Fixture, page: MatchPage | None, entry: Ro
         row.pos_min = {entry.position: float(entry.minutes)} if started else {}
     row.ev = events
     row.ev_matches = int(bool(events and events.get("min", 0) > 0))
+    if entry is not None:
+        add_running(row, running and {**running, "matches": 1})
     return row
 
 
@@ -164,6 +166,8 @@ def _sum(rows: Sequence[Merged], proto: Merged) -> Merged:
             for k, v in r.ev.items():
                 out.ev[k] = out.ev.get(k, 0) + v
             out.ev_matches += r.ev_matches
+        if r.run is not None:
+            add_running(out, {**r.run, "matches": r.run_matches})
     out.c = dict(counters)
     return out
 
@@ -202,10 +206,11 @@ def role_reference(rows: Sequence[dict], group: str, keys: Sequence[str], *, min
 
 def build_trend(
     player_id: int, ls: LeagueSeason, pages: dict[int, MatchPage], *, group: str, name: str = "", team: str = "",
-    event_counters: Callable[[int], dict | None] | None = None, window: int = FORM_WINDOW,
+    event_counters: Callable[[int], dict | None] | None = None, running_of: Callable[[int], dict | None] | None = None, window: int = FORM_WINDOW,
 ) -> dict:
     """The trend payload for one player and league season. ``event_counters(fixture id)`` gives his event counters in that match, ``None`` when
-    no event data is stored for the match (and ``{}`` when it is but he is not in it)."""
+    no event data is stored for the match (and ``{}`` when it is but he is not in it); ``running_of(fixture id)`` his running numbers in it, ``None``
+    when the match has none for him."""
     mine = his_matches(player_id, ls, pages)
     if not any(entry is not None for *_x, entry in mine):
         return {"available": False, "matches": [], "reason": "No stored match page has him in it yet, so there is nothing to draw: the Data page shows which match pages are missing."}
@@ -218,7 +223,8 @@ def build_trend(
     meta: list[dict[str, Any]] = []
     for i, (f, side, page, entry) in enumerate(mine):
         events = event_counters(f.id) if (event_counters and entry is not None) else None
-        rows.append(_match_row(proto, f, page, entry, events))
+        running = running_of(f.id) if (running_of and entry is not None) else None
+        rows.append(_match_row(proto, f, page, entry, events, running))
         played.append(entry is not None)
         opp = f.away if side == "h" else f.home
         gf, ga = (f.hg, f.ag) if side == "h" else (f.ag, f.hg)
@@ -227,7 +233,8 @@ def build_trend(
             "i": i, "round": f.round, "date": f.date, "match_id": f.id, "opp": opp, "opp_short": f.away_short if side == "h" else f.home_short, "home": side == "h",
             "gf": gf, "ga": ga, "result": None if gf is None or ga is None else "w" if gf > ga else "l" if gf < ga else "d",
             "played": entry is not None, "minutes": entry.minutes if entry else 0, "started": (bool(entry.position) and entry.position != "Sub") if entry else None,
-            "page": page is not None, "events": bool(entry is not None and events is not None and events.get("min", 0) > 0), "opp_ctx": ctx or None,
+            "page": page is not None, "events": bool(entry is not None and events is not None and events.get("min", 0) > 0),
+            "running": bool(entry is not None and running), "opp_ctx": ctx or None,
         })
 
     # the three frames: each match alone, the season so far, the last few appearances
@@ -276,5 +283,6 @@ def build_trend(
     return {
         "available": True, "matches": meta, "keys": [m.key for m in metrics if m.key in series], "series": series, "splits": splits, "window": window,
         "tiers": {k: list(v) for k, v in tier_bounds(n_teams).items()} if n_teams else {},
-        "coverage": {"matches": len(mine), "played": sum(played), "pages": sum(1 for x in meta if x["page"]), "events": sum(1 for x in meta if x["events"])},
+        "coverage": {"matches": len(mine), "played": sum(played), "pages": sum(1 for x in meta if x["page"]), "events": sum(1 for x in meta if x["events"]),
+                     "running": sum(1 for x in meta if x["running"])},
     }

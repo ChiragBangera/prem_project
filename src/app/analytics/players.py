@@ -3,10 +3,10 @@
 Design decisions worth knowing:
 
 * **The registry does the work.** A metric is declared once in :mod:`app.metrics.player`; this module only gathers the inputs
-  (Understat's season table, its stored match pages, WhoScored event data), computes every declared metric for everyone at once
+  (Understat's season table, its stored match pages, WhoScored event data, Sofascore running data), computes every declared metric for everyone at once
   over numpy arrays, and ranks them. A new metric needs no change here.
 * **Peers, not the whole league.** Percentiles compare a player with others in his role group (attackers vs attackers) who have
-  played enough minutes. Event metrics have their own, smaller pool: only players who have event data.
+  played enough minutes. Event metrics have their own, smaller pool: only players who have event data. Running metrics likewise.
 * **Unknown is not zero.** A player with no event data has *no* tackles recorded, not zero; every metric built on them is blank.
   A season-long statistic built from match pages is blank unless nearly every match of the season is stored.
 * **Shrunk rates for ranking.** A per-90 rate from 90 minutes is mostly noise. Ranking uses an empirical-Bayes rate (pulled toward
@@ -43,6 +43,8 @@ OUTCOME_COUNTERS = ("prog", "prog_shot", "carry_prog", "carry_prog_shot", "takeo
                     "mv_in", "mv_shot_in", "mv_lost", "mv_broken", "prog_lost", "carry_prog_lost", "takeons_won_lost")
 SHOT_FIELDS = ("n", "goals", "xg", "sot", "blocked", "off", "post", "big", "big_goals", "pens", "pen_goals", "pen_xg", "sp_shots", "sp_xg", "sp_goals",
                "op_shots", "op_xg", "head", "head_xg", "head_goals", "dist", "box", "assisted", "fk", "fk_goals", "fk_xg", "xg_np")
+#: the running totals a player's row carries (Sofascore, over the matches it tracked): minutes, distances in km, sprints, top speed in km/h
+RUN_FIELDS = ("min", "km", "run_km", "hsr_km", "sprint_km", "sprints", "top")
 #: the counts an xG number is set against (minutes for a rate, goals for goals minus xG ...)
 WINDOW = ("games", "minutes", "goals", "npg", "assists", "shots", "key_passes", "yellow", "red")
 LEGACY_TOTALS = ("goals", "npg", "assists", "shots", "yellow", "red", "xg", "npxg", "xa", "xgchain", "xgbuildup", "games", "minutes")
@@ -57,6 +59,7 @@ class SeasonInput:
     shots_xg: dict[int, dict] | None = None   # the same over the matches that have xG, when some do not (a season completed from WhoScored)
     positions: dict[int, dict] | None = None  # Understat id -> {"pos": {code: minutes}, "starts": n, "subs": n}
     events: dict[int, dict] | None = None     # Understat id -> {"c": counters, "matches": n, "starts": n, "pos": {code: starts}}; None if no event data
+    running: dict[int, dict] | None = None    # Understat id -> running totals (RUN_FIELDS, plus "matches"); None if no running data
 
 
 @dataclass
@@ -79,6 +82,8 @@ class Merged:
     ev: dict[str, float] | None = None
     ev_matches: int = 0
     ev_starts: dict[str, int] = field(default_factory=dict)
+    run: dict[str, float] | None = None                     # running totals over his tracked matches; None: no running data
+    run_matches: int = 0
 
 
 @dataclass
@@ -95,6 +100,8 @@ class ScoutDataset:
     ages_known: int = 0
     inferred: int = 0
     event_players: int = 0
+    run_players: int = 0
+    run_pool_minutes: int = 0
     age_reference: str | None = None
     coverage: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
@@ -160,7 +167,20 @@ def merge_players(inputs: Sequence[SeasonInput]) -> list[Merged]:
                     m.ev_matches += found.get("matches", 0)
                     for code, n in (found.get("pos") or {}).items():
                         m.ev_starts[code] = m.ev_starts.get(code, 0) + n
+            if inp.running is not None:
+                add_running(m, inp.running.get(p.id))
     return list(merged.values())
+
+
+def add_running(m: Merged, found: dict | None) -> None:
+    """Add one season's (or one match's) running totals to a row. Top speed is the fastest, not a sum."""
+    if not found or not found.get("min"):
+        return
+    m.run = m.run or dict.fromkeys(RUN_FIELDS, 0.0)
+    for k in RUN_FIELDS:
+        v = float(found.get(k) or 0.0)
+        m.run[k] = max(m.run[k], v) if k == "top" else m.run[k] + v
+    m.run_matches += int(found.get("matches", 1))
 
 
 # ---------------------------------------------------------------------- helpers
@@ -237,6 +257,9 @@ def raw_frame(merged: Sequence[Merged]) -> Frame:
     for k in C.COUNTERS:
         frame.set(f"w_{k}", arr(lambda m, k=k: NAN if m.ev is None else m.ev.get(k, 0)))
     frame.set("w_matches", arr(lambda m: NAN if m.ev is None else m.ev_matches))
+    for k in RUN_FIELDS:   # a top speed of 0 is no reading, not a standstill
+        frame.set(f"r_{k}", arr(lambda m, k=k: NAN if m.run is None or (k == "top" and not m.run[k]) else m.run[k]))
+    frame.set("r_matches", arr(lambda m: NAN if m.run is None else m.run_matches))
     frame.set("mins_per_app", np.where(frame["games"] > 0, minutes / np.where(frame["games"] > 0, frame["games"], 1), 0.0))
     frame.set("minutes_share", np.clip(np.where(frame["available"] > 0, minutes / np.where(frame["available"] > 0, frame["available"], 1), 0.0), 0.0, 1.0))
     if any(m.w is not None for m in merged):
@@ -343,6 +366,11 @@ def build_dataset(
     # so it can never exceed half of what the busiest player has and the pool is never empty.
     ev_pool_min = int(min(900, max(0.25 * ev_top, min(180.0, 0.5 * ev_top)))) if ev_present.any() else 0
     ev_in_pool = ev_present & (np.nan_to_num(ev_min) >= ev_pool_min)
+    run_present = np.array([m.run is not None for m in merged])
+    run_min = frame["r_min"]
+    run_top = float(np.nanmax(run_min)) if run_present.any() else 0.0
+    run_pool_min = int(min(900, max(0.25 * run_top, min(180.0, 0.5 * run_top)))) if run_present.any() else 0   # the same rule as event data
+    run_in_pool = run_present & (np.nan_to_num(run_min) >= run_pool_min)
 
     # ---- every metric, ranked among role peers
     values: dict[str, np.ndarray] = {}
@@ -354,7 +382,7 @@ def build_dataset(
         applicable = np.array([applies(metric, g) for g in group])
         value = np.where(applicable, value, NAN)   # a goalkeeper has no shot quality and an outfielder has no save percentage: blank, not zero
         values[metric.key] = value
-        pool_mask = ev_in_pool if metric.needs == "events" else xg_in_pool if metric.on_understat else in_pool
+        pool_mask = ev_in_pool if metric.needs == "events" else run_in_pool if metric.needs == "running" else xg_in_pool if metric.on_understat else in_pool
         p_arr, r_arr = np.full(n, NAN), np.full(n, NAN)
         for g in GROUP_ORDER:
             if not applies(metric, g):
@@ -413,6 +441,7 @@ def build_dataset(
         pc = {k: round(float(a[i]), 1) for k, a in pct.items() if np.isfinite(a[i])}
         rk = {k: int(a[i]) for k, a in rank.items() if np.isfinite(a[i])}
         is_ev = lambda k: metrics_by_key[k].needs == "events"  # noqa: E731
+        is_base = lambda k: metrics_by_key[k].needs not in ("events", "running")  # noqa: E731
         row = {
             "id": m.id, "name": m.name, "team": " / ".join(m.teams), "teams": m.teams, "league": m.league, "seasons": sorted(m.seasons), "pos": m.position,
             "group": g, "group_source": source, "group_conf": confidence, "favorite": favorite_of_row[i], "pos2": pos2_of[i],
@@ -427,14 +456,16 @@ def build_dataset(
             **{k: round(float(frame[k][i]), 2) if np.isfinite(frame[k][i]) else None for k in ("g_xg", "npg_npxg", "a_xa", "g_xg_z")},
             "mins_per_app": round(float(frame["mins_per_app"][i])), "minutes_share": round(float(frame["minutes_share"][i]), 3),
             "pool_of": pools[g],
-            "pct": {k: v for k, v in pc.items() if not is_ev(k)}, "rank": {k: v for k, v in rk.items() if not is_ev(k)}, "pool_n": group_sizes.get(g, 0),
+            "pct": {k: v for k, v in pc.items() if is_base(k)}, "rank": {k: v for k, v in rk.items() if is_base(k)}, "pool_n": group_sizes.get(g, 0),
             "evpct": {k: v for k, v in pc.items() if is_ev(k)}, "evrank": {k: v for k, v in rk.items() if is_ev(k)},
             "ev_minutes": round(ev_min[i]) if ev_present[i] else 0, "ev_matches": m.ev_matches if ev_present[i] else 0,
             "ev_in_pool": bool(ev_in_pool[i]), "ev_pool_n": pools[g].get("tackles90", pools[g].get("passes90", 0)), "ev_pool_minutes": ev_pool_min,
+            "run_minutes": round(run_min[i]) if run_present[i] else 0, "run_matches": m.run_matches if run_present[i] else 0,
+            "run_in_pool": bool(run_in_pool[i]), "run_pool_n": pools[g].get("km90", 0), "run_pool_minutes": run_pool_min,
             "output": None if not np.isfinite(output[i]) else round(float(output[i]), 1),
             "score_full": None if not np.isfinite(score_full[i]) else round(float(score_full[i]), 1),
             "ev_c": {k: m.ev.get(k, 0) for k in OUTCOME_COUNTERS} if ev_present[i] and m.ev is not None else None,   # the counts behind "what came of it"
-            "full_pct": {**pc},   # every percentile, base and event: the one table the new views read
+            "full_pct": {**pc},   # every percentile, base, event and running: the one table the new views read
             "full_rank": {**rk},
         }
         row["tags"] = archetype_tags(row) if m.c.get("minutes", 0) >= 270 else []
@@ -444,7 +475,7 @@ def build_dataset(
         rows=rows, keys=keys, pools=pools, pool_minutes=pool_min, ev_pool_minutes=ev_pool_min, group_sizes=group_sizes,
         leagues=sorted({ls.league for ls in seasons}), seasons=sorted({ls.season for ls in seasons}), role_model_ok=model is not None,
         ages_known=ages_known, inferred=sum(1 for r in rows if r["group_source"] == "inferred"), event_players=event_players,
-        age_reference=reference.isoformat(),
+        run_players=int(run_present.sum()), run_pool_minutes=run_pool_min, age_reference=reference.isoformat(),
     )
 
 

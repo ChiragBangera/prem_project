@@ -72,6 +72,8 @@ class PlayerPage(Part):
         behind = [f.data for f in fetched if page is None or f.data.base is not None]    # the seasons his own page does not cover
         stored = await asyncio.to_thread(self._stored_shots, behind, player_id) if behind else []
         detail = player_detail(row, page, want, team_ctx, ds.pools, stored)
+        detail["running"] = {**await asyncio.to_thread(wb.running.player_summary, ls_latest, player_id), "minutes": row["run_minutes"], "in_pool": row["run_in_pool"],
+                             "pool_n": ds.pools.get(row["group"], {}).get("km90", 0), "pool_minutes": ds.run_pool_minutes, "goalkeeper": row["group"] == "GK"}
         if not detail["events"]["available"]:
             detail["events"]["stored"] = bool(self.events.seasons())  # lets the page say "not fetched for this season" only when event data exists elsewhere
         similar = similar_players(row, ds.rows, limit=8)
@@ -171,12 +173,13 @@ class PlayerPage(Part):
             raise NotFound(f"Player {player_id} has no minutes in {code} for {season_label(resolved)}.", hint="Pick another season, or another league if he moved.")
         ls = fetched[0].data
         key = ("player-trend", code, resolved, player_id)
-        version = (wb.seasons.version((code, resolved)), self.events.version(code, resolved), self.repo.epochs.get("match", 0))
+        version = (wb.seasons.version((code, resolved)), self.events.version(code, resolved), wb.running.version(code, resolved), self.repo.epochs.get("match", 0))
 
         def compute():
             pages = wb.fill.pages(ls)
             info = wb.links.for_season(ls)
-            out = build_trend(player_id, ls, pages, group=row["group"], name=row["name"], team=row["team"], event_counters=self._event_reader(info, player_id, code, resolved))
+            out = build_trend(player_id, ls, pages, group=row["group"], name=row["name"], team=row["team"], event_counters=self._event_reader(info, player_id, code, resolved),
+                              running_of=self._running_reader(ls, player_id))
             if out["available"]:
                 out["reference"] = role_reference(ds.rows, row["group"], out["keys"])
             return out
@@ -188,6 +191,14 @@ class PlayerPage(Part):
                        "pool_n": ds.group_sizes.get(row["group"], 0), "pool_minutes": ds.pool_minutes, "games": row["games"], "minutes": row["minutes"]},
             "meta": fetched[0].meta.to_dict(), **out,
         }
+
+    def _running_reader(self, ls, player_id: int):
+        """``fixture id -> his running numbers in that match``; ``None`` where there are none (not tracked, not read, or he was not matched)."""
+        info = self.wb.running.for_season(ls)
+        if info is None:
+            return None
+        mine = {fid: row for fid, body in info["fixtures"].items() if body.get("tracked") for row in body["players"] if row.get("uid") == player_id and "km" in row}
+        return mine.get
 
     def _event_reader(self, info: dict | None, player_id: int, league: str, season: int):
         """``fixture id -> his event counters in that match``; ``None`` where the match has no event data, or he could not be matched to it."""

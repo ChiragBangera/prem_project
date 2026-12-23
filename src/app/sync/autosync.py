@@ -46,6 +46,7 @@ from app.events import raw as R
 from app.events.fetch import find_browser
 from app.sync.budget import CEILINGS, SETTABLE, Budget, chosen_limits
 from app.leagues import LEAGUES, current_season, season_label
+from app.running.store import WEEKLY_LIMIT as RUNNING_WEEKLY
 
 if TYPE_CHECKING:  # pragma: no cover
     from app.workbench import Workbench
@@ -77,6 +78,11 @@ FT_GIVE_UP = 4 * 3600.0        # full-time reads stop this long after kickoff; a
 NOT_FOUND_TRIES = 3            # a fixture WhoScored's match list does not have is looked for this many times
 CLEARANCE = 15 * 60.0          # catching up does not start a run when a matchday read is due within this (a run takes about ten minutes)
 FOLLOWED_KEY = "autosync:followed"   # live matches someone opened: {"LEAGUE:SEASON:FIXTURE": followed until}
+RUNNING_BATCH = 5              # matches of running data read per run (Sofascore agreed to about 20 a week: small runs, spread out)
+RUNNING_REST = 8 * 3600.0      # after a run that read something, the next is not sooner than this
+RUNNING_IDLE = 24 * 3600.0     # after a run that found nothing new, the next is not sooner than this
+RUNNING_LAST = "autosync:running:last"   # {"at": when the last run ended, "read": whether it read any match}
+RUNNING_BACKOFF, RUNNING_BACKOFF_MAX = 6 * 3600.0, 48 * 3600.0   # after a refusal: never hammer a site that said no
 
 def _days(left: int, per_day: int | None) -> int | None:
     """About how many days ``left`` takes at ``per_day`` (None when nothing is left, nothing is allowed, or there is no limit)."""
@@ -145,6 +151,7 @@ DEFAULT_PREFS: dict[str, Any] = {
     "enabled": True,
     "seasons_back": 1,                         # previous seasons whose league data and match pages are kept complete
     "events": {"enabled": None, "leagues": list(LEAGUES), "seasons_back": 0},   # enabled None: on once event data has been used before
+    "running": {"enabled": False},             # Sofascore's running data: only for someone with Sofascore's consent, so off until switched on
     "limits": dict.fromkeys(SETTABLE),         # most pages or matches fetched in the background per day, per source: None, no limit, unless someone sets one
 }
 
@@ -162,6 +169,7 @@ class AutoSync:
         self._proc: Any = None
         self._proc_label: str | None = None
         self._proc_kind: str | None = None
+        self._run_proc: Any = None                    # the running-data reader, a process of its own beside the event fetcher
         self._reapers: set[asyncio.Task] = set()      # tasks that wait for the fetcher to end; kept so they are not collected mid-wait
         self._log: deque[dict] = deque(maxlen=40)
         self.running = False
@@ -178,8 +186,9 @@ class AutoSync:
     def prefs(self) -> dict:
         saved = self.store.kv_get(PREFS_KEY) or {}
         events = {**DEFAULT_PREFS["events"], **(saved.get("events") or {})}
+        running = {**DEFAULT_PREFS["running"], **(saved.get("running") or {})}
         limits = chosen_limits(saved)
-        return {**DEFAULT_PREFS, **{k: v for k, v in saved.items() if k not in ("events", "limits")}, "events": events, "limits": limits}
+        return {**DEFAULT_PREFS, **{k: v for k, v in saved.items() if k not in ("events", "running", "limits")}, "events": events, "running": running, "limits": limits}
 
     def set_prefs(self, patch: dict) -> dict:
         current = self.prefs()
@@ -189,6 +198,8 @@ class AutoSync:
             events["leagues"] = [lg for lg in events["leagues"] if lg in LEAGUES] or list(LEAGUES)
             events["seasons_back"] = max(0, min(int(events.get("seasons_back") or 0), 3))
             merged["events"] = events
+        if isinstance(patch.get("running"), dict) and "enabled" in patch["running"]:
+            merged["running"] = {**current["running"], "enabled": bool(patch["running"]["enabled"])}
         if isinstance(patch.get("limits"), dict):
             limits = dict(current["limits"])
             for source, value in patch["limits"].items():
@@ -236,13 +247,15 @@ class AutoSync:
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
-        if self._proc is not None and self._proc.returncode is None:
-            self._proc.terminate()
+        for proc in (self._proc, self._run_proc):
+            if proc is None or proc.returncode is not None:
+                continue
+            proc.terminate()
             try:
-                await asyncio.wait_for(self._proc.wait(), STOP_WAIT)
+                await asyncio.wait_for(proc.wait(), STOP_WAIT)
             except TimeoutError:
                 with contextlib.suppress(ProcessLookupError):
-                    self._proc.kill()          # it ignored the request: a stopped app must not leave a browser fetching in the background
+                    proc.kill()                # it ignored the request: a stopped app must not leave a browser fetching in the background
             except ProcessLookupError:
                 pass
 
@@ -252,11 +265,11 @@ class AutoSync:
     def run_now(self) -> int:
         """A person pressed "Update now": look at once, and ask again for whatever is waiting out a failure (the growing delay is for the
         updater's own retries, not for someone who asks). The count of failures stays, so the delay carries on from where it was if this
-        try fails too. Returns how many waiting things are tried again."""
+        try fails too. Sofascore's cooldown is never bypassed. Returns how many waiting things are tried again."""
         now = self._clock()
         released = 0
         for key, fail in self.store.kv_prefix(FAIL_PREFIX).items():
-            if fail and fail.get("next_try", 0) > now:
+            if key != FAIL_PREFIX + "running" and fail and fail.get("next_try", 0) > now:
                 self.store.kv_set(key, {**fail, "next_try": now})
                 released += 1
         self.wb.repo.release_holds()
@@ -338,6 +351,7 @@ class AutoSync:
                 found.append((next_midnight(now), "today's match-page limit is used up") if pages_held and page_due <= now
                              else (page_due, f"{label}: a match page has settled"))
         found.extend(self._events_wake(now))
+        found.extend(self._running_wake(now))
         return min(found, key=lambda t: t[0])
 
     @staticmethod
@@ -391,6 +405,7 @@ class AutoSync:
                         continue
                     await self._league_season(code, season, result, deadline)
                 await self._events(result)
+                await self._running(result)
                 result["finished"] = self._clock()
                 self._note("info", f"cycle done: {sum(v.get('fetched', 0) for v in result['leagues'].values())} match pages fetched, {len(result['errors'])} problems")
                 return result
@@ -785,6 +800,93 @@ class AutoSync:
             self._note("info", f"event fetcher for {self._named(key)} finished")
         self.wake()  # look again at once: there may be more to fetch
 
+    # ------------------------------------------------------------------ running data (Sofascore)
+
+    def running_enabled(self) -> bool:
+        return bool(self.prefs()["running"]["enabled"])
+
+    def _run_alive(self) -> bool:
+        return self._run_proc is not None and self._run_proc.returncode is None
+
+    def _running_due(self, now: float) -> tuple[float, str] | None:
+        """When the running-data reader may run next, and why that moment; None when it is off, unavailable or already running."""
+        if not self.running_enabled() or self._run_alive() or not self.events_capability()["available"]:
+            return None
+        fail = self.store.kv_get(FAIL_PREFIX + "running")
+        if fail and fail.get("next_try", 0) > now:
+            return fail["next_try"], "running data: trying again after a problem"
+        free = self.wb.running.rs.next_free(RUNNING_WEEKLY)
+        if free is not None and free > now:
+            return free, "running data: this week's 20 matches are read"
+        last = self.store.kv_get(RUNNING_LAST) or {}
+        at = float(last.get("at") or 0) + (RUNNING_REST if last.get("read") else RUNNING_IDLE)
+        return max(now, at), "reading running data from Sofascore"
+
+    def _running_wake(self, now: float) -> list[tuple[float, str]]:
+        due = self._running_due(now)
+        return [] if due is None else [due]
+
+    async def _running(self, result: dict) -> None:
+        """Start the running-data reader when it is due: a few matches, then a long rest (Sofascore agreed to about 20 matches a week)."""
+        due = self._running_due(self._clock())
+        result["running_data"] = {"enabled": self.running_enabled(), "reading": self._run_alive(), "started": False}
+        if due is None or due[0] > self._clock():
+            return
+        cmd = [sys.executable, "-m", "app.cli", "running", "sync", "--batch", str(RUNNING_BATCH), "--data-dir", str(self.settings.data_dir)]
+        logs = self.settings.data_dir / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        handle = None
+        try:
+            handle = await asyncio.to_thread(open, logs / "running.log", "ab")
+            self._run_proc = await self._spawn(*cmd, stdout=handle, stderr=handle, env={**os.environ, "PREM_DATA_DIR": str(self.settings.data_dir)})
+        except Exception as exc:
+            log.exception("could not start the running-data reader")
+            if handle is not None:
+                handle.close()
+            self._fail_running(f"{type(exc).__name__}: {exc}")
+            result["errors"].append(f"could not start the running-data reader: {type(exc).__name__}")
+            return
+        result["running_data"]["started"] = True
+        self._note("info", f"reading running data from Sofascore (at most {RUNNING_BATCH} matches)")
+        reaper = asyncio.create_task(self._reap_running(self._run_proc, handle))
+        self._reapers.add(reaper)
+        reaper.add_done_callback(self._reapers.discard)
+
+    async def _reap_running(self, proc, handle) -> None:
+        try:
+            code = await proc.wait()
+        finally:
+            handle.close()
+        status = self.wb.running.rs.status()
+        self.store.kv_set(RUNNING_LAST, {"at": self._clock(), "read": bool(status.get("done"))})
+        if code != 0:
+            why = status.get("last_error") or await asyncio.to_thread(last_error, self.settings.data_dir / "logs" / "running.log")
+            self._fail_running(f"the running-data reader exited with status {code}" + (f": {why}" if why else ""))
+            self._note("warn", "running data: " + (why or f"the reader exited with status {code}"))
+        else:
+            self._ok("running")
+            self._note("info", f"running data: {status.get('done', 0)} match{'es' if status.get('done', 0) != 1 else ''} read")
+        self.wake()
+
+    def _fail_running(self, error: str) -> None:
+        previous = self.store.kv_get(FAIL_PREFIX + "running") or {"n": 0}
+        n = previous["n"] + 1
+        self.store.kv_set(FAIL_PREFIX + "running", {"n": n, "error": error[:200], "at": self._clock(),
+                                                    "next_try": self._clock() + min(RUNNING_BACKOFF_MAX, RUNNING_BACKOFF * 2 ** (n - 1))})
+
+    def run_running_now(self) -> dict:
+        """Skip the ordinary rest, but keep the provider's cooldown and weekly allowance."""
+        self.store.kv_set(RUNNING_LAST, {"at": 0, "read": False})
+        self.wake()
+        return self.running_state()
+
+    def running_state(self) -> dict:
+        now = self._clock()
+        due = self._running_due(now)
+        return {**self.wb.running.status(), "enabled": self.running_enabled(), "process": self._run_alive(),
+                "next_at": due[0] if due else None, "next_reason": due[1] if due else None, "batch": RUNNING_BATCH,
+                "failure": self.store.kv_get(FAIL_PREFIX + "running")}
+
     # ------------------------------------------------------------------ what a person can tell the event fetcher
 
     def pause_events(self, paused: bool) -> dict:
@@ -875,6 +977,7 @@ class AutoSync:
                        "process_kind": self._proc_kind if self._proc_alive() else None,
                        "control": ledger.control(self.store), "retry": self.store.kv_get(EVENT_RETRY_KEY) or [],
                        "rest_until": float(self.store.kv_get(EVENT_LAST_END) or 0) + EVENT_REST},
+            "running_data": self.running_state(),
             "budget": self.budget.summary(), "today": self.todays_matches(), "plan": self.plan(),
             "failures": {k[len(FAIL_PREFIX):]: v for k, v in self.store.kv_prefix(FAIL_PREFIX).items() if v},
             "tracked": [{"league": c, "season": s} for c, s in self.tracked()],

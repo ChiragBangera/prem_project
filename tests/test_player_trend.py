@@ -131,7 +131,7 @@ def test_nobody_is_drawn_without_a_single_appearance(league):
 
 def test_each_match_the_season_so_far_and_his_recent_form(league):
     out = build_trend(BO, league, bo_pages(), group="MID", name="Bo Playmaker", team="Alpha FC", window=2)
-    assert out["available"] and out["coverage"] == {"matches": 6, "played": 4, "pages": 5, "events": 0}
+    assert out["available"] and out["coverage"] == {"matches": 6, "played": 4, "pages": 5, "events": 0, "running": 0}
     s = out["series"]["shots90"]
     assert s["m"] == [2.0, 3.0, None, None, 27.0, 4.0]                                  # shots × 90 ÷ minutes, a match at a time; blank where he did not play
     assert s["n"] == [90.0, 30.0, None, None, 10.0, 90.0]                               # the minutes behind each bar, so a ten-minute cameo can be shown as thin

@@ -150,6 +150,14 @@ class MatchesPage(Part):
 
         return {"scope": scope, "centre": await wb.memo(("match-centre", code, s, match_id), version, compute)}
 
+    async def running(self, match_id: int, league: str, season) -> dict:
+        """The match's running data (Sofascore): each side's totals and every player's numbers, or ``available: False`` and why."""
+        _code, _s, fetched, scope = await self.wb.seasons.scope(league, season)
+        ls = fetched.data
+        if not any(f.id == match_id for f in ls.fixtures):
+            raise NotFound(f"Match {match_id} is not in {scope['league_name']} {scope['label']}.", hint="Check the league and season.")
+        return {"scope": scope, "running": await asyncio.to_thread(self.wb.running.match, ls, match_id)}
+
     # ------------------------------------------------------------------ a match Understat has not published: from its WhoScored read
 
     def _live_source(self, ls, fixture) -> dict | None:

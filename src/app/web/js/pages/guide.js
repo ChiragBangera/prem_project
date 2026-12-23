@@ -32,10 +32,13 @@ export default function Guide() {
         <p>It describes actions, not worth. A pass can be the right one and the next player can still waste it, and one match is a small sample.</p>
       </div>
     </${Card}>
-    <${Card} title="What the app cannot show: distance covered, sprints, pressing runs">
+    <${Card} title="Running: distance covered, sprints, top speed">
       <div class="stack guide-text" style=${{ "--gap": "8px" }}>
-        <p><b>Distance covered, sprints and high-intensity runs are not in the app.</b> They need tracking data (every player's position many times a second), and neither Understat nor WhoScored publishes it. The app does not estimate them: a made-up number would look like a measurement.</p>
-        <p>The nearest thing is a <b>carry</b>: the ball moving at least 3 metres with the same side on it between two events. That is worked out from the order of events, it only covers a player with the ball, and it is labelled an estimate wherever it appears.</p>
+        <p><b>Running numbers come from Sofascore's tracking</b>, not from Understat or WhoScored (neither has any). For each player in a match: distance covered, the distance in Sofascore's running, high-speed and sprint bands, the number of sprints and his top speed. The app never estimates them: a made-up number would look like a measurement.</p>
+        <p><b>Only where you have Sofascore's consent.</b> Its terms do not allow reading it automatically without it, so it is switched off until you switch it on (Data page, "Running data"). It then reads the Premier League and Serie A only, finished matches only, at most 20 matches a week, newest first. That covers the recent rounds, not whole earlier seasons, and every page says how many matches a figure rests on.</p>
+        <p><b>Where it shows:</b> a Running group of columns in Scout and Teams (per 90 of the minutes tracked, ranked only among players who have running data, goalkeepers left out), a Running tab on a player's page with every tracked match, and a Running section on a match page with both sides' totals.</p>
+        <p><b>Reading it.</b> More running is not better by itself: a side that keeps the ball runs less, and a central midfielder covers more ground than a centre-back whatever their quality. Top speed is a maximum, so each match tracked can only raise it.</p>
+        <p>Pressing runs are still not shown. The nearest thing to an off-the-ball count is a <b>carry</b>: the ball moving at least 3 metres with the same side on it between two events, worked out from the order of events and labelled an estimate wherever it appears.</p>
       </div>
     </${Card}>
     <${Card} title="The tables in one minute">

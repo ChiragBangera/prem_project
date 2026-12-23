@@ -9,10 +9,12 @@ import { Crest, Star, playerHref, teamHref, POS_LABEL } from "./common.js";
 
 const hideTip = () => tooltip.hide();
 
-/** Is the sample behind this row's number thin? Event metrics have their own minutes. */
+/** Is the sample behind this row's number thin? Event and running metrics have their own minutes. */
 export function thinSample(row, def) {
   if (row.ev_in_pool === undefined && row.in_pool === undefined) return false;
-  return def?.needs === "events" ? row.ev_in_pool === false : row.in_pool === false;
+  if (def?.needs === "events") return row.ev_in_pool === false;
+  if (def?.needs === "running") return row.run_in_pool === false;
+  return row.in_pool === false;
 }
 
 /** A value with its percentile drawn as a thin bar beneath it. Faded when the sample is small, plain when the metric is about style rather than quality. */

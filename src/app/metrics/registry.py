@@ -105,11 +105,11 @@ class Metric:
     short: str
     level: str                     # "player" | "team"
     group: str                     # a key of the level's groups
-    unit: str                      # per90 | pergame | total | count | share | ratio | rating | age | metres | score
+    unit: str                      # per90 | pergame | total | count | share | ratio | rating | age | metres | kmh | score
     decimals: int
     hib: bool | None               # higher is better; None when it describes style rather than quality
-    source: str                    # understat | whoscored | both | espn | derived
-    needs: str                     # base | shots | events: which data must exist for it to have a value
+    source: str                    # understat | whoscored | both | sofascore | espn | derived
+    needs: str                     # base | shots | events | running: which data must exist for it to have a value
     kind: str                      # raw (as the source supplies it) | derived (computed here)
     formula: str                   # the exact recipe, in words and symbols
     inputs: tuple[str, ...]        # the counters / raw fields it is built from

@@ -112,7 +112,7 @@ function BlockRows({ block, catalog, who, onTrend, sortKey }) {
       const reading = readBar(it, who);
       const bar = neutral ? "Style, not quality: the grey bar only shows where he sits on the scale." : reading;
       return html`<tr key=${it.key}>
-        <td class=${cls(sortKey === "metric" && "sorted")}><span class="row" style=${{ gap: "6px" }}>${it.label}${it.needs === "events" ? html` <span class="badge outline" title="Needs event data">events</span>` : null}${it.hib === false ? html` <span class="badge outline" title="Less is better here: the bar is flipped, so a long bar means he does this less than most">less is better</span>` : null}<${Info} text=${html`<div><b>${it.label}</b><br />${it.what}<br /><span class="muted">${it.read}</span><br /><span class="muted xsmall">${it.formula}</span>${reading ? html`<div class="tip-reading"><b>Where he stands</b><br />${reading}</div>` : null}</div>`} />
+        <td class=${cls(sortKey === "metric" && "sorted")}><span class="row" style=${{ gap: "6px" }}>${it.label}${it.needs === "events" ? html` <span class="badge outline" title="Needs event data">events</span>` : it.needs === "running" ? html` <span class="badge outline" title="Running data from Sofascore's tracking">running</span>` : null}${it.hib === false ? html` <span class="badge outline" title="Less is better here: the bar is flipped, so a long bar means he does this less than most">less is better</span>` : null}<${Info} text=${html`<div><b>${it.label}</b><br />${it.what}<br /><span class="muted">${it.read}</span><br /><span class="muted xsmall">${it.formula}</span>${reading ? html`<div class="tip-reading"><b>Where he stands</b><br />${reading}</div>` : null}</div>`} />
           ${onTrend && def.per_match !== false && it.value != null ? html`<button type="button" class="trend-link" title="See how this changed match by match" aria-label=${`${it.label}: match by match`} onClick=${() => onTrend(it.key)}><${Icon} name="trendUp" size="sm" /></button>` : null}</span>${it.kind ? html`<div class="muted xsmall metric-kind">${it.kind}</div>` : null}</td>
         <td class=${cls("num", sortKey === "value" && "sorted")}>${fmtMetric(def, it.value)}</td>
         <td class=${cls(sortKey === "pct" && "sorted")} style=${{ width: "34%" }}>${it.pct == null ? html`<span class="muted">${it.value == null ? "no data" : "not ranked"}</span>` : html`<span class="row" style=${{ gap: "10px" }} title=${bar}><span class="bar-inline ticked" style=${{ flex: 1 }}><i style=${{ width: it.pct + "%", background: neutral ? "var(--ink-3)" : undefined }}></i></span><b class="num" style=${{ minWidth: "26px", textAlign: "right" }}>${Math.round(it.pct)}</b></span>`}</td>
@@ -208,6 +208,47 @@ function PlayerMatches({ id, league, season }) {
       <${Card} flush title="Match log"><${DataTable} columns=${cols} rows=${ms} rowKey=${(m) => m.i} initialSort=${{ key: "date", dir: "desc" }} dense caption="Matches played" onRowClick=${(m) => m.match_id && navigate(`/match/${m.match_id}`)} /></${Card}>
     </div>`;
   }}</${Async}>`;
+}
+
+// ------------------------------------------------------------------ running
+
+const isoOf = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
+
+/** His running (Sofascore's tracking): the season's running metrics against his role, then every tracked match. */
+function PlayerRunning({ d, league, season }) {
+  const r = d.running;
+  const peers = `${d.group_label.toLowerCase()}s`;
+  const ms = useMemo(() => (r?.matches || []).map((m, i) => ({ ...m, i, date: isoOf(m.kickoff), km90: m.min >= 30 ? (m.km * 90) / m.min : null })), [r]);
+  if (!r?.available) return null;
+  const pick = (k) => findMetric(d.blocks, k);
+  const ranked = (m) => (m?.pct != null ? `${ordinal(Math.round(m.pct))} percentile` : r.goalkeeper ? "goalkeepers are not ranked" : "not ranked");
+  const km = pick("km90"), hsr = pick("hsr90"), spr = pick("sprints90"), top = pick("top_speed");
+  const total = ms.reduce((a, m) => a + m.km, 0);
+  const cols = [
+    { key: "date", label: "Date", firstDir: "desc", render: (m) => dateShort(m.date) },
+    { key: "opp", label: "Opponent", firstDir: "asc", render: (m) => html`<span><span class="muted xsmall">${m.home ? "vs" : "at"}</span> ${m.opp}</span>` },
+    { key: "min", label: "Min", num: true, render: (m) => int(m.min) },
+    { key: "km", label: "Distance", num: true, render: (m) => `${nf(m.km, 1)} km` },
+    { key: "km90", label: "km/90", num: true, render: (m) => (m.km90 == null ? html`<span class="muted" title="Under 30 minutes: per 90 would mislead">–</span>` : nf(m.km90, 1)) },
+    { key: "run_km", label: "Running km", num: true, render: (m) => nf(m.run_km, 2) },
+    { key: "hsr_km", label: "High-speed km", num: true, render: (m) => nf(m.hsr_km, 2) },
+    { key: "sprint_km", label: "Sprint km", num: true, render: (m) => nf(m.sprint_km, 2) },
+    { key: "sprints", label: "Sprints", num: true, render: (m) => int(m.sprints) },
+    { key: "top", label: "Top speed", num: true, render: (m) => `${nf(m.top, 1)} km/h` },
+  ];
+  return html`<div class="stack" style=${{ "--gap": "16px" }}>
+    <div class="tiles">
+      <${Stat} label="Distance per 90" value=${km ? `${nf(km.value, 1)} km` : "–"} sub=${ranked(km)} title="More is not better or worse by itself: it depends on the role and how the side plays." />
+      <${Stat} label="High-speed running per 90" value=${hsr ? `${nf(hsr.value, 2)} km` : "–"} sub=${ranked(hsr)} />
+      <${Stat} label="Sprints per 90" value=${spr ? nf(spr.value, 1) : "–"} sub=${ranked(spr)} />
+      <${Stat} label="Top speed" value=${top ? `${nf(top.value, 1)} km/h` : "–"} sub=${ranked(top)} title="The fastest of his tracked matches: more matches can only raise it." />
+    </div>
+    <p class="xsmall muted">${plural(ms.length, "tracked match", "tracked matches")}, ${int(r.minutes)} minutes, ${nf(total, 1)} km in all.${r.goalkeeper ? " Goalkeepers are not ranked on running." : ` Ranked among the ${r.pool_n} ${peers} with at least ${r.pool_minutes} tracked minutes${r.in_pool ? "" : `; he has fewer, so his rankings are pulled toward the average`}.`}</p>
+    <${Card} flush title="Running in each match" sub="From Sofascore's tracking, one row per match. A match it did not track, or one not read yet, is not listed: running data is read for at most about 20 matches a week, newest first.">
+      <${DataTable} columns=${cols} rows=${ms} rowKey=${(m) => m.i} initialSort=${{ key: "date", dir: "desc" }} dense caption="Running in each tracked match" onRowClick=${(m) => navigate(`/match/${m.match_id}`, { league, season, view: "running" })} />
+    </${Card}>
+    <p class="xsmall muted">${r.credit}. The speed bands (running, high speed, sprinting) are Sofascore's own.</p>
+  </div>`;
 }
 
 // ------------------------------------------------------------------ finishing
@@ -388,7 +429,9 @@ function PlayerView({ d, id, tab, span, setSpan }) {
   const dScope = d.scope;
   useEffect(() => { rememberVisit({ kind: "player", href: playerHref(id, { league: dScope.league, season: dScope.seasons?.length === 1 ? dScope.seasons[0] : scope.season }), label: p.name, sub: `${p.team} · ${detail.group_label}` }); }, [id]);
 
-  const tabs = [{ value: "profile", label: "Profile" }, { value: "trend", label: "Match trend" }, { value: "maps", label: "Maps" }, { value: "matches", label: "Match log" }, { value: "finishing", label: "Finishing and shots", count: (detail.shots || []).length }, { value: "seasons", label: "Seasons", count: detail.career.length }, { value: "similar", label: "Similar players" }];
+  const tabs = [{ value: "profile", label: "Profile" }, { value: "trend", label: "Match trend" }, { value: "maps", label: "Maps" }, { value: "matches", label: "Match log" },
+    ...(detail.running?.available ? [{ value: "running", label: "Running", count: detail.running.matches.length }] : []),
+    { value: "finishing", label: "Finishing and shots", count: (detail.shots || []).length }, { value: "seasons", label: "Seasons", count: detail.career.length }, { value: "similar", label: "Similar players" }];
   const mapSeason = dScope.seasons?.length === 1 ? dScope.seasons[0] : scope.season;
   const teamLinks = (p.teams || [p.team]).map((tm, i) => html`${i ? " / " : ""}<a class="link" href=${teamHref(tm)} key=${tm}>${tm}</a>`);
   return html`
@@ -436,6 +479,8 @@ function PlayerView({ d, id, tab, span, setSpan }) {
     ${tab === "trend" ? html`<${PlayerTrend} id=${id} league=${dScope.league} defaultSeason=${mapSeason} career=${detail.career} group=${p.group} groupLabel=${detail.group_label} catalog=${metaState.catalog} />` : null}
     ${tab === "maps" ? html`<${PlayerMaps} id=${id} league=${dScope.league} season=${mapSeason} />` : null}
     ${tab === "matches" ? html`<${PlayerMatches} id=${id} league=${dScope.league} season=${mapSeason} />` : null}
+    ${tab === "running" ? (detail.running?.available ? html`<${PlayerRunning} d=${detail} league=${dScope.league} season=${mapSeason} />`
+      : html`<${Card} title="Running"><${EmptyState} compact icon="clock" title="No running data for him here" text="Running data comes from Sofascore's tracking, for the Premier League and Serie A, and only where you have Sofascore's consent (see the Data page)." /></${Card}>`) : null}
     ${tab === "finishing" ? html`<div class="stack" style=${{ "--gap": "16px" }}><${Finishing} d=${detail} /><${PlayerGoalMouth} id=${id} league=${dScope.league} season=${mapSeason} name=${detail.player?.name} /></div>` : null}
     ${tab === "seasons" ? html`<${Seasons} career=${detail.career} />` : null}
     ${tab === "similar" ? html`<${Similar} d=${{ ...d, scope: dScope, similar: d.similar }} scope=${scope} meta=${meta} id=${id} />` : null}
@@ -453,7 +498,7 @@ export default function Player({ params }) {
   const seasons = span > 1 && resolved ? Array.from({ length: span }, (_, i) => resolved - i) : undefined;
   const q = useApi(`/api/player/${id}`, { league, season: seasons ? undefined : season, seasons });
   useEffect(() => { const s = q.data?.scope?.seasons; if (s?.length === 1) setResolved(s[0]); }, [q.data?.scope?.seasons?.join()]);
-  const tab = ["trend", "maps", "matches", "finishing", "seasons", "similar"].includes(query.tab) ? query.tab : "profile";
+  const tab = ["trend", "maps", "matches", "running", "finishing", "seasons", "similar"].includes(query.tab) ? query.tab : "profile";
   useDocumentTitle(q.data?.detail?.player?.name || "Player");
   return html`<${Async} q=${q}>${(d) => html`<${PlayerView} d=${d} id=${id} tab=${tab} span=${span} setSpan=${(v) => setQuery({ span: v === "1" ? null : v })} />`}</${Async}>`;
 }

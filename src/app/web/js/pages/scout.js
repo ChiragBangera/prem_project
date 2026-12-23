@@ -21,20 +21,28 @@ import { MetricMap } from "../ui/explore/MetricMap.js";
 import { ScopePicker, scopeFromQuery } from "../ui/explore/Scope.js";
 
 /** Sorting a rate with no minutes limit puts a few-minute cameo at the top. Say so, once, with a one-click remedy: never apply it silently. */
-function SmallSampleNote({ model }) {
+function SmallSampleNote({ model, runPool }) {
   const { ctx, view, sorted, filters, patchFilters } = model;
   const def = ctx.metrics[view.sort];
   if (!def || !["rate", "ratio"].includes(def.shape) || filters.minutes > 0) return null;
   const top = sorted.slice(0, 10);
+  if (def.needs === "running") {   // the sample behind a running number is the minutes Sofascore tracked, which a season-minutes filter does not fix
+    const few = top.filter((r) => r.run_in_pool === false).length;
+    return few < 3 ? null : html`<${Notice} tone="warn" icon="alert">${few} of the first ${top.length} have little running data behind them (under ${runPool} tracked minutes), so their ${def.short} is not steady. Nothing is hidden: their numbers are faded.</${Notice}>`;
+  }
   const thin = top.filter((r) => r.in_pool === false).length;
   if (thin < 3) return null;
   return html`<${Notice} tone="warn" icon="alert">${thin} of the first ${top.length} have played very little, so their ${def.short} is not steady (a few minutes can swing any rate). Nothing is hidden. <button type="button" class="linklike" onClick=${() => patchFilters({ minutes: 450 })}>Only players with 450+ minutes</button></${Notice}>`;
 }
 
-function Coverage({ d, ctx }) {
+function Coverage({ d, ctx, keys = [], sort }) {
   const cov = d.coverage;
   const players = d.rows.length;
   const notes = [];
+  const showsRunning = [...keys, sort].some((k) => ctx.metrics[k]?.needs === "running");
+  const runMatches = Object.values(cov.running || {}).reduce((a, n) => a + n, 0);
+  if (showsRunning) notes.push(runMatches ? html`Running numbers come from Sofascore and cover ${plural(runMatches, "recent match", "recent matches")} (${plural(cov.run_players, "player")}): each is per 90 of the minutes it tracked, and blank for everyone it did not track. <a class="link" href=${href("/data")}>Running data</a>`
+    : html`No running data is stored for this selection, so the running columns are blank. It is read from Sofascore, only where you have its consent: see <a class="link" href=${href("/data")}>the Data page</a>.`);
   if (cov.event_players === 0) notes.push(html`No event data is stored for this selection, so the metrics that need it (tackles, passes, carries, duels …) are blank, never zero. <a class="link" href=${href("/data")}>See how it is fetched</a>.`);
   else if (cov.event_players < players * 0.9) notes.push(html`Event data is stored for ${cov.event_players} of ${players} players here; the rest are blank on event metrics. <a class="link" href=${href("/data")}>Data status</a>`);
   const shotMissing = Object.entries(cov.shots || {}).filter(([, v]) => v[0] < v[1]);
@@ -75,7 +83,7 @@ function ScoutView({ d, scope, meta, catalog, query, active }) {
   return html`
     <${DataNotices} scope=${{ note: d.scope.notes?.[0], coverage: d.scope.coverage }} meta=${d.meta} />
     ${agesPct < 0.6 || enr.rosters?.running ? html`<${Notice} icon="clock">Ages are known for ${cov.ages_known} of ${cov.players} players${enr.rosters?.running ? " (fetching club squad lists now: exact birthdates arrive in a minute or so)" : enr.ages.running ? ` (looking up ${enr.ages.done} of ${enr.ages.total} more on Wikidata now)` : ""}. A player with no known age is never matched by an age filter.</${Notice}>` : null}
-    <${Coverage} d=${d} ctx=${ctx} />
+    <${Coverage} d=${d} ctx=${ctx} keys=${columns.keys} sort=${view.sort} />
     <div class=${cls("desk", "full", peeked && "peeking", railOpen && "rail-open")}>
       <${Rail} model=${model} allRows=${d.rows} config=${config} head=${head} path="/scout" query=${query} />
       <section class="dk-main" aria-label="Players">
@@ -103,7 +111,7 @@ function ScoutView({ d, scope, meta, catalog, query, active }) {
               action=${isFiltered ? html`<${Button} onClick=${model.clearFilters}>Clear all filters</${Button}>` : null} />`
           : view.view === "map"
             ? html`<div class="dk-scroll"><div class="card-body"><${MetricMap} model=${model} level="player" scope=${scope} noun="players" onOpen=${(r) => openPlayer(r, scope)} /></div></div>`
-            : html`<div class="dk-notes"><${SmallSampleNote} model=${model} /></div>
+            : html`<div class="dk-notes"><${SmallSampleNote} model=${model} runPool=${d.scope.run_pool_minutes} /></div>
               <${Sheet} model=${model} lead=${lead} keys=${keys} rowKey=${(r) => r.id} picked=${peeked?.id ?? null} caption="Players"
                 onPick=${(r) => (narrow ? openPlayer(r, scope) : setPeekId(peekId === r.id ? null : r.id))} />
               <div class="dk-foot"><span>${sortSentence(view, ctx)} Click a row to see the player beside the list.</span><${ShadeKey} /></div>`}
