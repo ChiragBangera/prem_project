@@ -231,10 +231,21 @@ function FinishingTables({ f }) {
 
 function Finishing({ d }) {
   const f = d.finishing, shots = d.shots || [];
-  const npShots = shots.filter((s) => s.situation !== "Penalty");
+  const npShots = shots.filter((s) => s.situation !== "Penalty" && s.xg != null);
   const pmf = useMemo(() => poissonBinomial(npShots.map((s) => s.xg)), [shots]);
   const seasons = [...new Set(shots.map((s) => s.season))].sort();
   const [season, setSeason] = useState("all");
+  const visible = useMemo(() => shots.filter((s) => season === "all" || String(s.season) === season).map((s) => ({ ...s, side: 0 })), [shots, season]);
+  const lacking = Math.max(0, (d.totals?.shots ?? 0) - shots.length);    // his total counts them, but their match page is not stored
+  const board = html`<${Card} title="Every shot" sub=${f ? "Each shot he took, on the pitch and in a list. Pick one for what it was worth, how it came about and the match it was in." : "Each shot he took, on the pitch and in a list. Pick one for how it came about and the match it was in."}>
+      ${lacking ? html`<${Notice} icon="clock">${plural(lacking, "more shot")} of his ${lacking === 1 ? "is" : "are"} in matches whose page is not stored yet.</${Notice}>` : null}
+      <${ShotBoard} shots=${visible} sides=${[{ label: d.player?.name || "His shots", color: "var(--c1)" }]} layout="half" multi hasXg=${Boolean(f)} sort=${f ? "xg" : "time"} maxWidth=${520}
+        matchHref=${(s) => (s.match_id ? matchHref(s.match_id, { league: d.scope?.league || undefined, season: s.season }) : undefined)}
+        controls=${seasons.length > 1 ? html`<${Select} compact label="Season" value=${season} options=${[{ value: "all", label: "All seasons" }, ...seasons.map((x) => ({ value: String(x), label: seasonLabel(x) }))]} onChange=${setSeason} />` : null} />
+    </${Card}>`;
+  // without xG there is nothing to judge his finishing by: the shots are still his shots
+  if (!f) return shots.length ? board : html`<${Card} title="Every shot"><${EmptyState} compact icon="scatter" title="No shots to show" text="He has taken none in the matches stored here." /></${Card}>`;
+  const unrated = shots.length - f.shots;
   const luck = f.luck_np;
   const actual = f.np_goals;
   const t = tails(pmf, actual);
@@ -244,10 +255,9 @@ function Finishing({ d }) {
     : z >= 1
       ? `With these chances, a finisher of average luck scores this many or more about ${pct(t.atLeast, t.atLeast < 0.1 ? 1 : 0)} of the time. ${z >= 2 ? "That is rare: some of it is quality, but expect it to cool." : "Notable, though within what a good season can look like."}`
       : `With these chances, a finisher of average luck scores this few or fewer about ${pct(t.atMost, t.atMost < 0.1 ? 1 : 0)} of the time. ${z <= -2 ? "That is rare: either the finishing is poor or the goals are overdue." : "Below par, though within what a quiet season can look like."}`;
-  const visible = useMemo(() => shots.filter((s) => season === "all" || String(s.season) === season).map((s) => ({ ...s, side: 0 })), [shots, season]);
   return html`<div class="stack">
     ${/* one card, read left to right: the spread of goals these chances could have given, then the verdict and the shots it rests on */""}
-    <${Card} title="How unusual is his finishing?" sub=${`${actual} non-penalty ${actual === 1 ? "goal" : "goals"} from ${nf(f.np_xg, 1)} xG over ${f.np_shots} shots.`}>
+    <${Card} title="How unusual is his finishing?" sub=${`${actual} non-penalty ${actual === 1 ? "goal" : "goals"} from ${nf(f.np_xg, 1)} xG over ${f.np_shots} shots.${unrated > 0 ? ` ${unrated === 1 ? "One more shot has" : `${unrated} more shots have`} no xG yet and are left out here.` : ""}`}>
       <div class="finish-lead">
         <div>
           ${npShots.length ? html`<${GoalsDistribution} pmf=${pmf} actual=${actual} expected=${f.np_xg} />` : html`<${EmptyState} compact icon="scatter" title="No shot data" />`}
@@ -272,11 +282,7 @@ function Finishing({ d }) {
         </div>
       </div>
     </${Card}>
-    <${Card} title="Every shot" sub="Each shot he took, on the pitch and in a list. Pick one for what it was worth, how it came about and the match it was in.">
-      <${ShotBoard} shots=${visible} sides=${[{ label: d.player?.name || "His shots", color: "var(--c1)" }]} layout="half" multi sort="xg" maxWidth=${520}
-        matchHref=${(s) => (s.match_id ? matchHref(s.match_id, { league: d.scope?.league || undefined, season: s.season }) : undefined)}
-        controls=${seasons.length > 1 ? html`<${Select} compact label="Season" value=${season} options=${[{ value: "all", label: "All seasons" }, ...seasons.map((x) => ({ value: String(x), label: seasonLabel(x) }))]} onChange=${setSeason} />` : null} />
-    </${Card}>
+    ${board}
     <${FinishingTables} f=${f} />
   </div>`;
 }
@@ -374,6 +380,8 @@ function PlayerView({ d, id, tab, span, setSpan }) {
   const p = detail.player;
   const t = detail.totals;
   const contrib = findMetric(detail.blocks, "contrib90");
+  const rated = t.xg != null;                                          // whether Understat has any xG for him,
+  const part = rated && p.xg_minutes < p.minutes ? p.xg_minutes : null;   // ... and the minutes it covers when that is not all of them
   const npxg90 = findMetric(detail.blocks, "npxg90");
   const profile = detail.profile;
   const slices = pizzaSlices(detail.blocks);
@@ -394,11 +402,16 @@ function PlayerView({ d, id, tab, span, setSpan }) {
     <${DataNotices} scope=${dScope} meta=${d.meta} extra=${(d.meta?.warnings || []).slice(0, 2)} />
     ${p.tags?.length ? html`<div class="row wrap" style=${{ gap: "8px" }}>${p.tags.map((tg) => html`<span class="tag strong-tag" key=${tg.key} title=${tg.why}><span class="tag-name">${tg.label}</span><span class="muted"> · ${tg.why}</span></span>`)}${!p.in_pool ? html`<${Badge} tone="warn" title="Fewer minutes than the ranking pool requires">Small sample</${Badge}>` : null}</div>` : (!p.in_pool ? html`<${Badge} tone="warn">Small sample</${Badge}>` : null)}
     <div class="tiles">
-      <${Stat} label="Role score" value=${p.output != null ? Math.round(p.output) : "–"} sub=${p.score_full != null ? `All-data score ${Math.round(p.score_full)}` : `vs ${p.pool_n} ${detail.group_label.toLowerCase()}s`} title="Average percentile across the metrics that define his role (Understat). The all-data score also uses the event metrics." />
-      <${Stat} label="Goals" value=${t.goals} sub=${`${nf(t.xg, 1)} xG · ${signed(t.g_xg, 1)}`} tone=${t.g_xg > 1 ? "up" : t.g_xg < -1 ? "down" : ""} />
-      <${Stat} label="Assists" value=${t.assists} sub=${`${nf(t.xa, 1)} xA`} />
-      <${Stat} label="npxG + xA per 90" value=${contrib ? nf(contrib.value, 2) : "–"} sub=${contrib?.pct != null ? `${ordinal(Math.round(contrib.pct))} percentile` : ""} />
-      <${Stat} label="Share of team chain" value=${pct(detail.team_context.chain_share)} sub=${`${pct(detail.team_context.share_npxg)} of team npxG`} title="How much of the team's attacking play runs through him" />
+      ${p.output == null && p.score_full != null
+        ? html`<${Stat} label="All-data score" value=${Math.round(p.score_full)} sub=${`among ${detail.group_label.toLowerCase()}s`} title="Average percentile across the measures that define his role, without the ones that need xG." />`
+        : html`<${Stat} label="Role score" value=${p.output != null ? Math.round(p.output) : "–"} sub=${p.score_full != null ? `All-data score ${Math.round(p.score_full)}` : `vs ${p.pool_n} ${detail.group_label.toLowerCase()}s`} title="Average percentile across the metrics that define his role (Understat). The all-data score also uses the event metrics." />`}
+      ${/* without xG the tiles say what is known: how often he scores, shoots, sets up a shot and plays */""}
+      <${Stat} label="Goals" value=${t.goals} sub=${!rated ? `${nf((t.goals * 90) / Math.max(1, p.minutes), 2)} per 90` : part ? `${nf(t.xg, 1)} xG in his first ${int(part)} min` : `${nf(t.xg, 1)} xG · ${signed(t.g_xg, 1)}`} tone=${part ? "" : t.g_xg > 1 ? "up" : t.g_xg < -1 ? "down" : ""} />
+      <${Stat} label="Assists" value=${t.assists} sub=${!rated ? `${nf((t.kp * 90) / Math.max(1, p.minutes), 1)} key passes per 90` : part ? `${nf(t.xa, 1)} xA in his first ${int(part)} min` : `${nf(t.xa, 1)} xA`} />
+      ${rated ? html`<${Stat} label="npxG + xA per 90" value=${contrib ? nf(contrib.value, 2) : "–"} sub=${contrib?.pct != null ? `${ordinal(Math.round(contrib.pct))} percentile` : ""} />
+      <${Stat} label="Share of team chain" value=${pct(detail.team_context.chain_share)} sub=${`${pct(detail.team_context.share_npxg)} of team npxG`} title="How much of the team's attacking play runs through him" />`
+        : html`<${Stat} label="Shots per 90" value=${nf((t.shots * 90) / Math.max(1, p.minutes), 1)} sub=${`${plural(t.shots, "shot")} in all`} />
+      <${Stat} label="Minutes per game" value=${nf(p.minutes / Math.max(1, p.games), 0)} sub=${`${int(p.minutes)} in ${plural(p.games, "game")}`} />`}
     </div>
     <${Tabs} tabs=${tabs} value=${tab} onChange=${(v) => setQuery({ tab: v === "profile" ? null : v }, { replace: false })} label="Player sections" />
 

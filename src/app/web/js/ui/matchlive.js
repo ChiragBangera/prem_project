@@ -96,10 +96,10 @@ function Preview({ f, scope }) {
   const by = Object.fromEntries((d.metrics || []).map((m) => [m.key, m]));
   const side = (t, color, values) => html`<div class="pv-side">
     <div class="duo-head"><b><i class="side-dot" style=${{ background: color }}></i>${t.team}</b><span class="muted small num">${ordinal(t.row.rank)} · ${t.row.pts} pts</span></div>
-    <div class="row between" style=${{ gap: "12px" }}><span class="small secondary num">${t.row.w}W ${t.row.d}D ${t.row.l}L · ${ordinal(t.row.rank_xpts)} on expected points</span><${Form} items=${(t.row.form || []).slice(-5)} /></div>
-    <div class="row between" style=${{ gap: "12px", alignItems: "flex-end" }}><span class="xsmall muted">xG difference, last ${Math.min(10, (values || []).length)} matches</span><${XgdStrip} values=${values} color=${color} /></div>
+    <div class="row between" style=${{ gap: "12px" }}><span class="small secondary num">${t.row.w}W ${t.row.d}D ${t.row.l}L${t.row.rank_xpts != null ? ` · ${ordinal(t.row.rank_xpts)} on expected points` : ""}</span><${Form} items=${(t.row.form || []).slice(-5)} /></div>
+    ${values?.length ? html`<div class="row between" style=${{ gap: "12px", alignItems: "flex-end" }}><span class="xsmall muted">xG difference, last ${Math.min(10, values.length)} matches</span><${XgdStrip} values=${values} color=${color} /></div>` : null}
   </div>`;
-  const played = (d.meetings || []).filter((m) => m.played);
+  const played = (d.meetings || []).filter((m) => m.played && m.id !== f.id);
   return html`<${Card} title="The season so far, side by side" sub="How the two sides compare on what they have done this season. A description, not a prediction."
     actions=${html`<a class="btn sm" href=${href("/compare", { mode: "teams", a: f.home, b: f.away })}>Full comparison</a>`}>
     <div class="pv-grid">
@@ -118,14 +118,17 @@ export function LiveView({ d }) {
   const live = d.phase === "first_half" || d.phase === "second_half";
   return html`
     <${PageHead} eyebrow=${`${d.scope.league_name} · ${d.scope.label} · Matchweek ${f.round}`} title=${`${f.home} v ${f.away}`}
-      sub=${`${k.long}, kick-off ${k.time}. ${d.phase === "full_time" && d.overdue && !d.read ? "Finished, but neither Understat nor WhoScored has its result stored here yet. It appears with the next update." : PHASE_SUB[d.phase] || ""}`} />
+      sub=${`${k.long}, kick-off ${k.time}. ${d.result ? "Finished. The score is from WhoScored's results; the match itself has not been read yet."
+        : d.phase === "full_time" && d.overdue && !d.read ? "Finished, but neither Understat nor WhoScored has its result stored here yet. It appears with the next update." : PHASE_SUB[d.phase] || ""}`} />
     <section class=${"scoreboard" + (live ? " live" : "")} aria-label="Score">
       <div class="sb-main">
         <div class="sb-col won"><a class="sb-team" href=${teamHref(f.home)}><${Crest} team=${f.home} short=${f.home_short} size=${52} /><span>${f.home}</span></a>
           <${FavouriteButton} league=${d.scope.league} team=${f.home} compact /></div>
         <div class="sb-score">
           <div class=${"sb-status" + (live ? " live" : "")}>${live ? html`<i></i>` : null}${PHASE_LABEL[d.phase]}</div>
-          <div class="figure">${d.phase === "upcoming" ? html`<span class="w sb-ko">${k.time}</span>` : html`<span>–</span><i>–</i><span>–</span>`}</div>
+          <div class="figure">${d.phase === "upcoming" ? html`<span class="w sb-ko">${k.time}</span>` : d.result
+            ? html`<span class=${d.result[0] >= d.result[1] ? "w" : ""}>${d.result[0]}</span><i>–</i><span class=${d.result[1] >= d.result[0] ? "w" : ""}>${d.result[1]}</span>`
+            : html`<span>–</span><i>–</i><span>–</span>`}</div>
           ${d.phase === "upcoming" ? html`<div class="sb-ht">${k.long}</div>` : null}
         </div>
         <div class="sb-col away won"><a class="sb-team away" href=${teamHref(f.away)}><${Crest} team=${f.away} short=${f.away_short} size=${52} /><span>${f.away}</span></a>
@@ -135,9 +138,9 @@ export function LiveView({ d }) {
     <${Preview} f=${f} scope=${d.scope} />
     <${Notice} icon="info">
       <div class="stack" style=${{ "--gap": "4px" }}>
-        ${d.events_on && d.phase !== "upcoming" ? html`<span><b>Not read yet.</b> The match is read from WhoScored's match centre at the moments below, not minute by minute. Once it has been read, this page becomes the full match page: momentum, shots, passing, defending and line-ups.</span>` : null}
+        ${d.events_on && d.phase !== "upcoming" ? html`<span><b>Not read yet.</b> ${d.result ? "Finished matches are read from WhoScored one after the other while the app is open, the newest first." : "The match is read from WhoScored's match centre at the moments below, not minute by minute."} Once it has been read, this page becomes the full match page: momentum, shots, passing, defending and line-ups.</span>` : null}
         ${nextLine(d) ? html`<span>${nextLine(d)}</span>` : null}
-        ${followLine(d) ? html`<span class="small secondary">${followLine(d)}</span>` : null}
+        ${!d.result && followLine(d) ? html`<span class="small secondary">${followLine(d)}</span>` : null}
       </div>
     </${Notice}>
   `;

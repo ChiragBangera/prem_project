@@ -292,7 +292,8 @@ function ShotMapCard({ team, scope }) {
 function TeamShots({ d, sides, scope }) {
   const shots = useMemo(() => [...d.for.map((r, i) => teamShot(r, i, 0, d.games)), ...d.against.map((r, i) => teamShot(r, i, 1, d.games))].filter((s) => s.result !== "OwnGoal"), [d]);
   const q = { league: scope.league, season: scope.season };
-  return html`<${ShotBoard} shots=${shots} sides=${sides} takers takerSides=${TAKER_SIDES} multi sort="xg"
+  const rated = shots.some((s) => s.xg != null);
+  return html`<${ShotBoard} shots=${shots} sides=${sides} takers takerSides=${TAKER_SIDES} multi hasXg=${rated} sort=${rated ? "xg" : "time"}
     playerHref=${(s) => (s.side === 0 ? playerHref(s.player_id, q) : undefined)} matchHref=${(s) => matchHref(s.match_id, q)}
     empty="Nothing matches this filter, or the match pages are not downloaded yet." />`;
 }
@@ -347,5 +348,10 @@ export default function Chances({ team, scope }) {
   const params = { team, league: scope.league, season: scope.season };
   const q = useApi("/api/team/chances", params);
   const lq = useApi("/api/team/chances/league", params, { staleMs: 600000 }); // slower (every team's page): the tab does not wait for it
+  // the breakdowns are Understat's; the shots themselves are in the stored matches, whichever source they came from
+  if (q.error && !q.data) return html`<div class="stack" style=${{ "--gap": "16px" }}>
+    <${Notice} icon="info">Chances by situation, zone, minute and score come from Understat, which cannot be read right now. Every shot of the stored matches is below.</${Notice}>
+    <${ShotMapCard} team=${team} scope=${scope} /><${TeamGoalMouth} team=${team} scope=${scope} />
+  </div>`;
   return html`<${Async} q=${q}>${(d) => html`<${ChancesView} d=${d} lq=${lq} scope=${scope} team=${team} />`}</${Async}>`;
 }

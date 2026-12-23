@@ -9,7 +9,7 @@ import { DataTable } from "../ui/table.js";
 import { MetricSelect } from "../ui/explore/MetricSelect.js";
 import { Legend } from "../charts/core.js";
 import { LINE, MatchTrendChart, markColor, tierColor } from "../charts/trend.js";
-import { TIERS, TIER_LABEL, alike, changes, deltaText, isFlat, isZeroBased, quickPicks, readTrend, resultText } from "../lib/trend.js";
+import { TIERS, TIER_LABEL, alike, behind, changes, deltaText, isFlat, isZeroBased, quickPicks, readTrend, resultText } from "../lib/trend.js";
 
 /** A change in the season figure, coloured by whether it is good for him (blue) or not (orange); style metrics stay uncoloured. */
 function Change({ def, d, flat }) {
@@ -38,7 +38,8 @@ function MarkLegend({ colorBy, tiers }) {
 }
 
 function Splits({ d, metric, def, season }) {
-  const rowOf = (label, part, color, note) => {
+  const rowOf = (label, all, color, note) => {
+    const part = behind(all, d.series?.[metric]);
     const v = part?.v?.[metric];
     const few = !part || part.matches < 2 || part.minutes < 120;
     const diff = isNum(v) && isNum(season) ? v - season : null;
@@ -107,7 +108,7 @@ function TrendView({ d, cat, group, who }) {
   const target = `${def.label}, match by match, ${d.scope.label}`;
   const fade = isZeroBased(def) ? "faded ones rest on few minutes" : "faded ones rest on few minutes or attempts";
   const marks = colorBy === "venue" ? `Solid marks are home matches and pale ones away matches; ${fade}.` : `${isZeroBased(def) ? "Darker bars" : "Darker dots"} are stronger opponents; ${fade}.`;
-  const caption = `One mark per match, oldest on the left, under the opponent's name (H home, A away; the dot below is the result: green a win, red a defeat, a ring a draw). ${marks} The dark line is his season so far after each match and ends on his profile figure; the orange line is his last ${d.window} appearances. A gap means he did not play or the match has no stored data. Hover a match for the detail, click it for the match report.`;
+  const caption = `One mark per match, oldest on the left, under the opponent's name (H home, A away; the dot below is the result: green a win, red a defeat, a ring a draw). ${marks} The dark line is his season so far after each match and ends on his profile figure; the orange line is his last ${d.window} appearances. A gap means he did not play or the match has no stored data.${series.xg ? " Matches Understat has not published have no xG: they are the empty rings, and the orange line stops at the first of them." : ""} Hover a match for the detail, click it for the match report.`;
   return html`<div class="stack" style=${{ "--gap": "16px" }}>
     ${query.tm && !have.has(query.tm) ? html`<${Notice} tone="warn" icon="alert">That metric has no match-by-match view for him this season, so ${def.label} is shown instead.</${Notice}>` : null}
     <${Card} title=${def.label} sub=${def.what}

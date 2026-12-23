@@ -32,9 +32,10 @@ function TeamView({ d, team, tab }) {
   const others = d.teams.filter((x) => x.name !== team).map((x) => ({ value: x.name, label: x.name }));
   useEffect(() => { rememberVisit({ kind: "team", href: teamHref(team, { league: scope.league, season: scope.season }), label: team, sub: `${scope.league_name} ${scope.label}` }); }, [team, scope.season]);
 
-  const shift = t.rank_gap;
+  const rated = t.xg_played > 0, behind = rated && t.xg_played < t.played;   // xG covers all of the season, part of it, or none
+  const shift = behind ? null : t.rank_gap;
   const style = [formation(profile.row?.formation) && `Usually ${formation(profile.row.formation)}`, profile.row?.manager && `Manager ${profile.row.manager}`].filter(Boolean).join(" · ");
-  const sub = `${ordinal(t.rank)} in the ${scope.league_name} on ${t.pts} points after ${plural(t.played, "game")}.${Math.abs(shift) >= 2 ? ` On expected points they would be ${ordinal(t.rank_xpts)}.` : ""}${style ? ` ${style}.` : ""}`;
+  const sub = `${ordinal(t.rank)} in the ${scope.league_name} on ${t.pts} points after ${plural(t.played, "game")}.${shift != null && Math.abs(shift) >= 2 ? ` On expected points they would be ${ordinal(t.rank_xpts)}.` : ""}${style ? ` ${style}.` : ""}`;
   const tabs = [
     { value: "overview", label: "Overview" }, { value: "players", label: "Players", count: p.squad.length }, { value: "maps", label: "Style & maps" },
     { value: "chances", label: "Chances" }, { value: "matches", label: "Matches", count: p.matches.length }, { value: "history", label: "History" },
@@ -45,10 +46,11 @@ function TeamView({ d, team, tab }) {
       actions=${html`<${FavouriteButton} league=${scope.league} team=${team} /><${Select} compact label="Compare with another team" value="" options=${[{ value: "", label: "Compare with…" }, ...others]} onChange=${(v) => v && navigate("/compare", { mode: "teams", a: team, b: v })} />`} />
     <${DataNotices} scope=${scope} meta=${dm} />
     <div class="tiles">
-      <${Stat} label="Position" value=${ordinal(t.rank)} sub=${`${ordinal(t.rank_xpts)} on expected points`} />
-      <${Stat} label="Points" value=${t.pts} sub=${`${nf(t.xpts, 1)} expected (${signed(t.xpts_gap, 1)})`} tone=${t.xpts_gap > 1 ? "up" : t.xpts_gap < -1 ? "down" : ""} />
-      <${Stat} label="Goals for–against" value=${`${t.gf}–${t.ga}`} sub=${`xG ${nf(t.xg, 1)}–${nf(t.xga, 1)}`} />
-      <${Stat} label="Chance difference" value=${`${signed(t.xgd_pg, 2)}`} sub=${`per game · ${ordinal(t.rank_xgd)} in the league`} />
+      <${Stat} label="Position" value=${ordinal(t.rank)} sub=${!rated ? `after ${plural(t.played, "game")}` : behind ? `${ordinal(t.rank_xpts)} on xPts after ${t.xg_played}` : `${ordinal(t.rank_xpts)} on expected points`} />
+      <${Stat} label="Points" value=${t.pts} sub=${!rated ? `${nf(t.pts_pg, 2)} per game` : behind ? `${t.xg_pts} v ${nf(t.xpts, 1)} expected in the first ${t.xg_played}` : `${nf(t.xpts, 1)} expected (${signed(t.xpts_gap, 1)})`} tone=${t.xpts_gap > 1 ? "up" : t.xpts_gap < -1 ? "down" : ""} />
+      <${Stat} label="Goals for–against" value=${`${t.gf}–${t.ga}`} sub=${!rated ? `${signed(t.gd, 0)} difference` : behind ? `xG ${nf(t.xg, 1)}–${nf(t.xga, 1)} in the first ${t.xg_played}` : `xG ${nf(t.xg, 1)}–${nf(t.xga, 1)}`} />
+      ${rated ? html`<${Stat} label="Chance difference" value=${`${signed(t.xgd_pg, 2)}`} sub=${`per game · ${ordinal(t.rank_xgd)} in the league${behind ? ` over ${t.xg_played}` : ""}`} />`
+        : html`<${Stat} label="Goals per game" value=${nf(t.gf_pg, 2)} sub=${`${nf(t.ga_pg, 2)} conceded`} />`}
       <div class="tile"><span class="label">Last five</span><span style=${{ paddingTop: "4px" }}><${Form} items=${t.form} /></span><span class="delta">${t.w}W ${t.d}D ${t.l}L overall</span></div>
     </div>
     <${Tabs} tabs=${tabs} value=${tab} onChange=${(v) => setQuery({ tab: v === "overview" ? null : v, by: null, chart: null }, { replace: false })} label="Team sections" />

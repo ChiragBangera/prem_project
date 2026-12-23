@@ -8,6 +8,9 @@ const TIER_LOWER = { top: "top-third", mid: "middle-third", bottom: "bottom-thir
 
 const last = (xs) => (xs.length ? xs[xs.length - 1] : null);
 
+/** How many matches and minutes stand behind a split's figure: for a measure built on xG, the ones that have it. */
+export const behind = (part, series) => (part && series?.xg ? { ...part, matches: part.xg_matches, minutes: part.xg_minutes } : part);
+
 /** "v BOU" or "at BOU": home or away, with the opponent's short name. */
 export const versus = (m) => `${m.home ? "v" : "at"} ${m.opp_short || m.opp}`;
 
@@ -26,16 +29,19 @@ export function quickPicks(cat, group, have, keys) {
   return (own.length ? own : keys).slice(0, 7);
 }
 
-/** How strong an opponent is, from 0 (weakest) to 1 (strongest): its place in this season's table by expected points. Null when unknown. */
+/** How strong an opponent is, from 0 (weakest) to 1 (strongest): its place in this season's table by expected points, or by points in a season
+ *  without xG. Null when unknown. */
 export function strength(ctx) {
-  if (!ctx || !(ctx.n_teams > 1) || !isNum(ctx.rank_xpts)) return null;
-  return 1 - (ctx.rank_xpts - 1) / (ctx.n_teams - 1);
+  const place = ctx?.rank_xpts ?? ctx?.rank;
+  if (!ctx || !(ctx.n_teams > 1) || !isNum(place)) return null;
+  return 1 - (place - 1) / (ctx.n_teams - 1);
 }
 
 /** The opponent in a sentence: where it stands, and how its attack and defence do. */
 export function opponentLine(ctx) {
   if (!ctx) return "Opponent strength is not known for this season.";
   const tier = TIER_LOWER[ctx.tier];
+  if (ctx.rank_xpts == null) return `${ordinal(ctx.rank)} of ${ctx.n_teams} on points (${tier} side). It scores ${nf(ctx.xg_pg, 1)} and concedes ${nf(ctx.xga_pg, 1)} goals a game.`;
   return `${ordinal(ctx.rank_xpts)} of ${ctx.n_teams} by expected points (${tier} side). It scores ${nf(ctx.xg_pg, 1)} and concedes ${nf(ctx.xga_pg, 1)} xG a game.`;
 }
 
@@ -139,7 +145,7 @@ export function readTrend(payload, key, def) {
 
   // against strong and weak sides
   const tier = payload.splits?.tier;
-  const top = tier?.top, bottom = tier?.bottom;
+  const top = behind(tier?.top, s), bottom = behind(tier?.bottom, s);
   const enough = (p) => p && p.matches >= 2 && p.minutes >= 120 && isNum(p.v?.[key]);
   if (enough(top) && enough(bottom)) {
     const hi = top.v[key], lo = bottom.v[key];
@@ -155,7 +161,7 @@ export function readTrend(payload, key, def) {
 
   // home and away
   const venue = payload.splits?.venue;
-  const home = venue?.home, away = venue?.away;
+  const home = behind(venue?.home, s), away = behind(venue?.away, s);
   const venueOk = (p) => p && p.matches >= 3 && p.minutes >= 180 && isNum(p.v?.[key]);
   if (venueOk(home) && venueOk(away)) {
     const h = home.v[key], a = away.v[key];

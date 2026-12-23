@@ -61,7 +61,7 @@ function TeamsView({ d, scope, meta, catalog, query, active }) {
       <${Button} size="sm" class="dk-railtoggle" icon="filter" onClick=${() => setRailOpen(!railOpen)}>${railOpen ? "Hide filters" : `Filters${chips.length ? ` (${chips.length})` : ""}`}</${Button}></div></div>`;
 
   return html`
-    <${DataNotices} scope=${{ note: d.scope.notes?.[0] }} meta=${d.meta} />
+    <${DataNotices} scope=${{ note: d.scope.notes?.[0], coverage: d.scope.coverage }} meta=${d.meta} />
     <${Coverage} d=${d} />
     <div class=${cls("desk", "full", peeked && "peeking", railOpen && "rail-open")}>
       <${Rail} model=${model} allRows=${d.rows} config=${config} head=${head} path="/teams" query=${query} />

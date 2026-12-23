@@ -39,7 +39,7 @@ function columns() {
 }
 
 function PossessionChart({ matches }) {
-  const rated = matches.filter((m) => m.poss != null);
+  const rated = matches.filter((m) => m.poss != null && m.xg != null);
   if (rated.length < 6) return null;
   const points = rated.map((m) => ({ id: m.n, x: m.poss, y: m.xg - m.xga, label: m.opponent_short, showLabel: true, priority: Math.abs(m.xg - m.xga), r: 6.5, color: RESULT_COLOR[m.result], data: m }));
   const dominant = rated.filter((m) => m.poss >= 55), other = rated.filter((m) => m.poss < 55);

@@ -3,11 +3,11 @@ import { html, useMemo, useState } from "../lib/html.js";
 import { useApi } from "../lib/api.js";
 import { useMeta, useScope } from "../lib/scope.js";
 import { href, navigate, setQuery, useLocation } from "../lib/router.js";
-import { nf, ordinal, plural, signed } from "../lib/format.js";
+import { dateLong, nf, ordinal, plural, signed } from "../lib/format.js";
 import { Tip } from "../lib/tooltip.js";
 import { makeIndex, sortRows } from "../lib/filters.js";
 import { rankShares } from "../lib/stats.js";
-import { Async, Card, DataNotices, Insights, PageHead, Segmented, Select, useDocumentTitle } from "../ui/common.js";
+import { Async, Card, DataNotices, Insights, Notice, PageHead, Segmented, Select, useDocumentTitle } from "../ui/common.js";
 import { FormCell, TeamCell } from "../ui/cells.js";
 import { CsvButton } from "../ui/table.js";
 import { GapCell } from "../ui/blocks.js";
@@ -47,6 +47,7 @@ const SETS = [
   { value: "style", label: "Style", blurb: "How each team plays: chances made and allowed, the press and territory.", sort: { sort: "xgd_pg", dir: "desc" },
     cols: ["xg_pg", "xga_pg", "xgd_pg", "ppda", "oppda", "deep_pg", "deep_allowed_pg"] },
 ];
+const RESULTS_ONLY = { ...SETS[0], blurb: "Points, goals and form from the confirmed results available here.", cols: SETS[0].cols.slice(0, 9) };
 
 /** The table as explorer rows: each number in `v`, its rank in the league in `p`, and the measures they are, borrowed from the catalog. */
 function useLeagueTable(table, catalog) {
@@ -115,7 +116,7 @@ function TableDesk({ d, set, catalog }) {
         </div>
       </div>
       <div class="dk-setrow"><div class="dk-sets" role="tablist" aria-label="Which table to show">
-        ${SETS.map((s) => html`<button type="button" role="tab" key=${s.value} aria-selected=${String(s.value === set.value)} title=${s.blurb} onClick=${() => setQuery({ view: s.value === "standings" ? null : s.value })}>${s.label}</button>`)}
+        ${(d.results_fallback ? [RESULTS_ONLY, ...(d.meta.source === "whoscored" ? [] : SETS.slice(1))] : SETS).map((s) => html`<button type="button" role="tab" key=${s.value} aria-selected=${String(s.value === set.value)} title=${s.blurb} onClick=${() => setQuery({ view: s.value === "standings" ? null : s.value })}>${s.label}</button>`)}
       </div><span class="dk-setsay">${set.blurb}</span></div>
       <${Sheet} model=${model} lead=${lead} keys=${cols} rowKey=${(r) => r.team} caption="League table" peers="the league" colWidth=${set.value === "standings" ? 64 : 92}
         onPick=${(r) => navigate(`/team/${encodeURIComponent(r.team)}`, { league: scope.league, season: scope.season })} />
@@ -136,11 +137,17 @@ function LeagueView({ d, query, catalog }) {
   const slotOf = useStableSlots(follow);
   const colorOf = (t) => SERIES_COLORS[slotOf(t)];
   const ucl = scope.ucl_places, rel = scope.relegation_places, n = table.length;
+  const fallback = d.results_fallback;
+  const only = meta.source === "whoscored";                    // no Understat at all: there is no expected table and no style to show
+  const showResults = fallback && (only || set.value === "standings");
 
   return html`
-    <${PageHead} eyebrow=${`${scope.league_name} · ${scope.label} · after ${plural(scope.rounds_played, "matchweek")}`} title="League table" sub=${headline(table)}
+    <${PageHead} eyebrow=${`${scope.league_name} · ${scope.label}${fallback ? "" : ` · after ${plural(scope.rounds_played, "matchweek")}`}`} title="League table" sub=${fallback ? `The standings after ${plural(fallback.matches, "match", "matches")}.` : headline(table)}
       actions=${html`<a class="btn" href=${href("/teams", { lg: scope.league, ss: String(scope.season) })} title="Filter, rank and map every team measure: possession, pressing, set pieces ..."><span>All team measures</span></a>`} />
-    <${DataNotices} scope=${scope} meta=${meta} />
+    ${fallback ? null : html`<${DataNotices} scope=${scope} meta=${meta} />`}
+    ${fallback ? html`<${Notice}>${only ? `From WhoScored: all ${fallback.matches} results to ${dateLong(fallback.as_of)}. Understat cannot be read, so there is no expected table.`
+      : `Up to date from WhoScored: ${fallback.matches} results to ${dateLong(fallback.as_of)}. The Expected and Style tabs need Understat, which stops at ${dateLong(scope.as_of)}.`} Points deducted by the league are not in it.</${Notice}>` : null}
+    ${showResults ? (catalog ? html`<${TableDesk} d=${{ ...d, table: fallback.table }} set=${RESULTS_ONLY} catalog=${catalog} />` : null) : html`
     <${Insights} items=${insights} scope=${scope} limit=${3} />
     ${catalog ? html`<${TableDesk} d=${d} set=${set} catalog=${catalog} />` : null}
 
@@ -160,7 +167,7 @@ function LeagueView({ d, query, catalog }) {
           <span class="xsmall muted" style=${{ marginLeft: "auto" }}>Blue band: Champions League places · red band: relegation places</span>
         </div>
       </${Card}>
-    </div>
+    </div>`}
   `;
 }
 
