@@ -18,6 +18,8 @@ const inPeriod = (period) => (period === "all" || period == null ? () => true : 
 export const inBox = (x, y) => x >= BOX_X && y >= BOX_Y0 && y <= BOX_Y1;
 const ON_TARGET = new Set(["Goal", "SavedShot"]);
 const share = (a, b) => (a + b ? (100 * a) / (a + b) : null);
+/** Possession counts open-play passes and leaves crosses out, as the season's Poss % and the match cards do: one match, one figure. */
+const held = (r) => !(r[8] & (PF.RESTART | PF.CROSS));
 
 /** The rows of one period ("all", 1 or 2), and optionally of one team and one player. */
 export function pick(rows, { period = "all", tm = null, player = null, playerIndex } = {}) {
@@ -49,7 +51,7 @@ export function teamStats(c, period = "all") {
       f3_entries: ok.filter((r) => r[8] & PF.F3).length + carries.filter((r) => r[0] === tm && r[3] < FINAL_THIRD && r[5] >= FINAL_THIRD).length,
       box_entries: ok.filter((r) => r[8] & PF.BOX).length + carries.filter((r) => r[0] === tm && !inBox(r[3], r[4]) && inBox(r[5], r[6])).length,
       prog_passes: ok.filter((r) => r[8] & PF.PROG).length, prog_carries: carries.filter((r) => r[0] === tm && r[7]).length,
-      key_passes: p.filter((r) => r[8] & PF.KEY).length, crosses: p.filter((r) => r[8] & PF.CROSS).length,
+      held: p.filter(held).length, key_passes: p.filter((r) => r[8] & PF.KEY).length, crosses: p.filter((r) => r[8] & PF.CROSS).length,
       long_balls: p.filter((r) => r[8] & PF.LONG).length, long_share: p.length ? (100 * p.filter((r) => r[8] & PF.LONG).length) / p.length : null,
       takeons: takeons.filter((r) => r[0] === tm).length, takeons_won: takeons.filter((r) => r[0] === tm && r[5]).length,
       shots: s.length, on_target: s.filter((x) => ON_TARGET.has(x.result)).length, goals: s.filter((x) => x.result === "Goal").length,
@@ -67,7 +69,7 @@ export function teamStats(c, period = "all") {
   });
   out.forEach((s, tm) => {
     const o = out[1 - tm];
-    s.possession = share(s.passes, o.passes);
+    s.possession = share(s.held, o.held);
     s.tilt = share(s.f3_touches, o.f3_touches);
     s.ppda = s.press ? o.own_build / s.press : null;
     s.aerial_pct = s.aerials ? (100 * s.aerials_won) / s.aerials : null;
@@ -115,7 +117,7 @@ export function blocks(c, size = 15) {
   if (end > ht) cut(2, from2, end, 45);
   return spans.map((sp) => {
     const within = (r) => r[1] === sp.period && r[2] >= sp.from && r[2] <= sp.to;
-    const passes = [0, 1].map((tm) => (c.passes || []).filter((r) => r[0] === tm && within(r) && !(r[8] & PF.RESTART)).length);
+    const passes = [0, 1].map((tm) => (c.passes || []).filter((r) => r[0] === tm && within(r) && held(r)).length);
     const f3 = [0, 1].map((tm) => (c.touches || []).filter((r) => r[0] === tm && within(r) && r[3] >= FINAL_THIRD).length);
     const shots = [0, 1].map((tm) => (c.shots || []).filter((s) => s.tm === tm && s.pe === sp.period && s.em >= sp.from && s.em <= sp.to).length);
     return { ...sp, possession: share(passes[0], passes[1]), tilt: share(f3[0], f3[1]), shots, passes };

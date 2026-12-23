@@ -2,7 +2,8 @@
 import { html, useEffect, useMemo, useState } from "../lib/html.js";
 import { useApi } from "../lib/api.js";
 import { setLeague, setSeason, useScope } from "../lib/scope.js";
-import { dateLong, formation, nf, timeOf, weekday } from "../lib/format.js";
+import { formation, nf } from "../lib/format.js";
+import { kickoff } from "../lib/matchfmt.js";
 
 import { Async, Card, Crest, DataNotices, Insights, PageHead, Segmented, Tabs, useDocumentTitle, playerHref, teamHref } from "../ui/common.js";
 import { DefendingSection, EventPlayers, GoalMouthCard, LeadersCard, LineupsSection, MomentumCard, NoEvents, NumbersCard, PassingSection, PeriodPicker, linker } from "../ui/matchcentre.js";
@@ -218,7 +219,7 @@ function MatchView({ d, live }) {
   `;
 
   return html`
-    <${PageHead} eyebrow=${`${dscope.league_name} · ${dscope.label} · Matchweek ${f.round}`} title=${`${f.home} v ${f.away}`} sub=${`${weekday(f.date)} ${dateLong(f.date)}, kicked off ${timeOf(f.dt)}.`} />
+    <${PageHead} eyebrow=${`${dscope.league_name} · ${dscope.label} · Matchweek ${f.round}`} title=${`${f.home} v ${f.away}`} sub=${`${kickoff(f).long} ${f.date.slice(0, 4)}${kickoff(f).time ? `, kicked off ${kickoff(f).time}` : ""}.`} />
     <span class="wide-page" hidden></span>
     ${d.live ? html`<${LiveNotice} d=${live} />` : html`<${DataNotices} scope=${dscope} meta=${meta} />`}
     <${Scoreboard} d=${d} c=${c} hasXg=${hasXg} />
@@ -255,7 +256,7 @@ export default function MatchPage({ params }) {
   // has the match, the finished report is fetched afresh and no half-time copy can come back in its place
   const q = useApi(`/api/match/${id}`, fromRead ? { league, season, live: 1 } : { league, season },
     { enabled: played === true || fromRead, staleMs: fromRead ? 0 : 20000, persist: !fromRead, pollMs: fromRead ? 60000 : 0 });
-  useDocumentTitle(played === false ? "Live match" : "Match report");
+  useDocumentTitle(played !== false ? "Match report" : live.data.phase === "full_time" ? "Full time" : live.data.phase === "upcoming" ? "Upcoming match" : "Live match");
   if (played === false && !fromRead) return html`<${Async} q=${live}>${(dd) => html`<${LiveView} d=${dd} />`}</${Async}>`;
   return html`<${Async} q=${played || fromRead ? q : live}>${(dd) => (played || fromRead ? html`<${MatchView} d=${dd} live=${fromRead ? live.data : null} />` : null)}</${Async}>`;
 }

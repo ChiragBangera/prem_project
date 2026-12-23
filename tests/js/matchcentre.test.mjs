@@ -21,6 +21,14 @@ const c = {
   shots: [{ tm: 0, pe: 1, em: 5, mi: 5, x: 900, y: 500, result: "Goal", p: 2, big: true, xg: 0.4 }, { tm: 1, pe: 2, em: 80, mi: 77, x: 700, y: 500, result: "MissedShots", p: 9, big: false, xg: null }],
 };
 
+test("possession leaves crosses out, as the season's figure and the match cards do", () => {
+  const cross = [0, 1, 10, 800, 100, 900, 500, 1, PF.CROSS, 1, 2];
+  const more = { ...c, passes: [...c.passes, cross, cross, cross] };
+  assert.equal(teamStats(more, "all")[0].possession, teamStats(c, "all")[0].possession);
+  assert.equal(teamStats(more, "all")[0].passes, teamStats(c, "all")[0].passes + 3);      // still counted among the passes
+  assert.equal(blocks(more)[0].possession, blocks(c)[0].possession);
+});
+
 test("a period keeps only its own rows, and restarts are not open-play passes", () => {
   assert.equal(pick(c.passes, { period: 1, tm: 0 }).length, 4);
   const [home, away] = teamStats(c, "all");
