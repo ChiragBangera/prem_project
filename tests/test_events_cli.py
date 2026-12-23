@@ -43,7 +43,7 @@ def test_clear_keeps_event_data_unless_asked(tmp_path, capsys):
     store, _ = seeded(tmp_path)
     store.close()
     assert main(["clear", "--data-dir", str(tmp_path)]) == 1                       # asks for confirmation and says what it keeps
-    assert "Event data is kept" in capsys.readouterr().out
+    assert "Event and running data are kept" in capsys.readouterr().out
 
     assert main(["clear", "--yes", "--data-dir", str(tmp_path)]) == 0
     store = Store(tmp_path / "prem.sqlite")

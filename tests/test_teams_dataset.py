@@ -74,7 +74,7 @@ def test_unknown_is_blank_not_zero_for_event_and_shot_metrics():
     assert "poss" not in r["values"] and "pass_acc" not in r["values"] and "tackles_pg" not in r["values"]    # no event data stored: nothing to show
     assert "shots_pg" not in r["values"] and not r["shots_ok"] and r["ev_matches"] == 0 and r["formation"] is None and r["manager"] is None
     assert "ppg" in r["values"] and "xg_pg" in r["values"]                                                # what Understat's history gives is always there
-    assert ds.coverage == {"event_teams": 0, "teams": 4, "shot_teams": 0}
+    assert ds.coverage == {"event_teams": 0, "teams": 4, "shot_teams": 0, "running_teams": 0}
 
 
 def test_event_metrics_show_for_the_teams_that_have_them_and_stay_blank_for_the_rest():

@@ -120,6 +120,7 @@ class AutoPrefs(BaseModel):
     enabled: bool | None = None
     seasons_back: int | None = Field(None, ge=0, le=4)
     events: dict | None = None
+    running: dict | None = None
     limits: dict | None = None
 
 
@@ -309,6 +310,10 @@ def create_app(settings: Settings | None = None, *, provider=None, today: date |
     async def match_centre(request: Request, match_id: int, league: str = "EPL", season: str = "auto"):
         return ok(await wb(request).matches.centre(match_id, league, season))
 
+    @app.get("/api/match/{match_id}/running")
+    async def match_running(request: Request, match_id: int, league: str = "EPL", season: str = "auto"):
+        return ok(await wb(request).matches.running(match_id, league, season))
+
     @app.get("/api/match/{match_id}/live")
     async def match_live(request: Request, match_id: int, league: str = "EPL", season: str = "auto", follow: bool = False):
         return ok(await wb(request).matches.live(match_id, league, season, follow=follow))
@@ -366,6 +371,10 @@ def create_app(settings: Settings | None = None, *, provider=None, today: date |
     async def data_auto_run(request: Request):
         released = wb(request).auto.run_now()
         return ok({"started": True, "retrying": released})
+
+    @app.post("/api/running/now")
+    async def running_now(request: Request):
+        return ok({"running": wb(request).auto.run_running_now()})
 
     # ------------------------------------------------------------------ steering the event fetcher
 

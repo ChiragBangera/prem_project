@@ -16,6 +16,7 @@ export function fmtMetric(def, v) {
     case "share": return `${(v * 100).toFixed(d)}%`;
     case "score": return String(Math.round(v));
     case "metres": return `${nf(v, d)} m`;
+    case "kmh": return `${nf(v, d)} km/h`;
     default: break;
   }
   if (def.signed) return signed(v, d);
@@ -32,6 +33,7 @@ export function unitWord(def) {
     case "pergame": return "per game";
     case "share": return "share";
     case "metres": return "metres";
+    case "kmh": return "km/h";
     case "age": return "years";
     case "pitch": return "position on the pitch (0 own goal, 100 theirs)";
     case "rating": return "rating";

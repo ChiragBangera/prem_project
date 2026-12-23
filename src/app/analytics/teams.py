@@ -7,7 +7,7 @@ The same ideas as :mod:`app.analytics.players`, one level up:
   League), never across leagues, and read "higher is better" for every metric where better is defined;
 * unknown is not zero: a metric that needs event data is blank for a team whose matches have none, and one built from match pages is
   blank unless nearly every match of the season is stored;
-* event metrics are per match *that has event data*, so a half-fetched season is still read fairly.
+* event metrics are per match *that has event data*, so a half-fetched season is still read fairly; running metrics likewise.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ class TeamInput:
     shots: dict[str, dict] | None = None   # Understat team name -> {"for": sums, "against": sums, "matches": n}; None unless nearly every match page is stored
     shots_xg: dict[str, dict] | None = None  # the same over the matches that have xG, when some do not (a season completed from WhoScored)
     events: dict[str, dict] | None = None  # Understat team name -> {"c", "a", "matches", "formations", "managers", "age"}; None if no event data
+    running: dict[str, dict] | None = None  # Understat team name -> its players' running sums and "matches"; None if no running data
     ages: dict[str, float] | None = None   # Understat team name -> minutes-weighted mean age of players with a confirmed age
 
 
@@ -87,6 +88,10 @@ def build_team_dataset(inputs: Sequence[TeamInput]) -> TeamDataset:
         frame.set(f"w_{k}", [NAN if e is None else e["c"].get(k, 0) for e in ev])
         frame.set(f"wa_{k}", [NAN if e is None else e["a"].get(k, 0) for e in ev])
     frame.set("w_matches", [NAN if e is None else e["matches"] for e in ev])
+    run = [None if inp.running is None else inp.running.get(name) for inp, name in entries]
+    for k in ("km", "run_km", "hsr_km", "sprint_km", "sprints"):
+        frame.set(f"r_{k}", [NAN if r is None else r.get(k, 0) for r in run])
+    frame.set("r_matches", [NAN if r is None else r["matches"] for r in run])
     frame.set("squad_age", [NAN if (inp.ages is None or name not in inp.ages) else inp.ages[name] for inp, name in entries])
     frame.set("players_used", [sum(1 for p in inp.ls.players if name in p.teams and p.minutes > 0) for inp, name in entries])
 
@@ -125,13 +130,13 @@ def build_team_dataset(inputs: Sequence[TeamInput]) -> TeamDataset:
     for i, (inp, name) in enumerate(entries):
         ls, team = inp.ls, inp.ls.teams[name]
         table = tables[f"{ls.league}:{ls.season}"].get(name, {})
-        e = ev[i]
+        e, r = ev[i], run[i]
         formations = (e or {}).get("formations") or {}
         managers = (e or {}).get("managers") or {}
         rows.append({
             "team": name, "short": team.short, "league": ls.league, "season": ls.season, "key": f"{ls.league}:{ls.season}:{name}",
             "rank": table.get("rank"), "rank_xpts": table.get("rank_xpts"), "form": table.get("form", []), "trend_xgd": table.get("trend_xgd", []),
-            "matches": int(hist[i]["matches"]), "ev_matches": int(e["matches"]) if e else 0, "shots_ok": inp.shots is not None and name in (inp.shots or {}),
+            "matches": int(hist[i]["matches"]), "ev_matches": int(e["matches"]) if e else 0, "run_matches": int(r["matches"]) if r else 0, "shots_ok": inp.shots is not None and name in (inp.shots or {}),
             "formation": next(iter(formations), None), "manager": max(managers, key=managers.__getitem__) if managers else None,
             "in_pool": bool(in_pool[i]),
             "values": {k: round(float(a[i]), 4) for k, a in values.items() if np.isfinite(a[i])},
@@ -140,7 +145,7 @@ def build_team_dataset(inputs: Sequence[TeamInput]) -> TeamDataset:
     return TeamDataset(
         rows=rows, keys=keys, pools={str(label): int(((league_season == label) & in_pool).sum()) for label in dict.fromkeys(league_season)},
         leagues=sorted({inp.ls.league for inp in inputs}), seasons=sorted({inp.ls.season for inp in inputs}),
-        coverage={"event_teams": sum(1 for e in ev if e), "teams": n, "shot_teams": sum(1 for r in rows if r["shots_ok"])},
+        coverage={"event_teams": sum(1 for e in ev if e), "teams": n, "shot_teams": sum(1 for r in rows if r["shots_ok"]), "running_teams": sum(1 for r in run if r)},
     )
 
 

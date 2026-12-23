@@ -34,7 +34,8 @@ export function ColumnPicker({ model }) {
   const [openGroups, setOpen] = useState(() => new Set());
   const selected = new Set(columns.keys);
   const needle = fold(search);
-  const emptyIn = (m) => m.needs === "events" && (ctx.coverage.event_players ?? ctx.coverage.event_teams) === 0;
+  const emptyIn = (m) => (m.needs === "events" && (ctx.coverage.event_players ?? ctx.coverage.event_teams) === 0)
+    || (m.needs === "running" && (ctx.coverage.run_players ?? ctx.coverage.running_teams) === 0);
 
   const groups = useMemo(() => ctx.groups.map((g) => ({ group: g, keys: ctx.order.filter((k) => ctx.metrics[k]?.group === g.key && (!needle || fold(`${ctx.metrics[k].label} ${ctx.metrics[k].short} ${k} ${g.label}`).includes(needle))) })).filter((g) => g.keys.length), [ctx, needle]);
   const toggleKey = (k) => setColumns(selected.has(k) ? columns.keys.filter((x) => x !== k) : [...columns.keys, k]);

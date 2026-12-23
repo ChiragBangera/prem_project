@@ -466,5 +466,6 @@ export const POS_LABEL = { GK: "Goalkeeper", DEF: "Defender", MID: "Midfielder",
 export function metricValue(m, v) {
   if (v == null || !Number.isFinite(v)) return "–";
   if (m?.unit === "share") return `${(v * 100).toFixed(0)}%`;
+  if (m?.unit === "kmh") return `${nf(v, m.decimals ?? 1)} km/h`;
   return nf(v, m?.decimals ?? 2);
 }

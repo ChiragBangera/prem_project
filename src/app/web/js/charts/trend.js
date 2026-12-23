@@ -73,7 +73,7 @@ export function MatchTrendChart({ matches, series, def, band, colorBy = "opp", s
     if (!m.played) return html`<div style=${{ maxWidth: "260px" }}>${head}<div class="tt-sub">He did not play.</div>${opp}</div>`;
     const rel = reliability(def, series.n?.[i], m.minutes);
     const row = (k, val, swatch) => html`<div class="tt-row"><span class="k">${swatch ? html`<i class="key" style=${{ background: swatch }}></i>` : null}${k}</span><span class="v">${val}</span></div>`;
-    const missing = def.needs === "events" ? "No event data is stored for this match." : "Not available for this match.";
+    const missing = def.needs === "events" ? "No event data is stored for this match." : def.needs === "running" ? "No running data is stored for this match." : "Not available for this match.";
     return html`<div style=${{ maxWidth: "280px" }}>${head}
       ${row(def.short || def.label, isNum(v) ? fmt(v) : "–")}
       ${show.season && isNum(series.c[i]) ? row("Season so far", fmt(series.c[i]), LINE.season) : null}

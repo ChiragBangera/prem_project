@@ -5,7 +5,7 @@ expensive results) and its life cycle (start, stop). The logic itself lives in s
 
 * shared logic: :class:`~app.workbench.seasons.Seasons` (which league season a request means), :class:`~app.workbench.ages.Ages` (dates of
   birth and how well their sources agree), :class:`~app.workbench.links.EventLinks` (WhoScored's matches, clubs and players lined up with
-  Understat's), :class:`~app.workbench.fill.Fill` (what WhoScored knows that Understat has not published), :class:`~app.workbench.datasets.Datasets` (the scouting datasets), :class:`~app.workbench.shortlist.Shortlist` and
+  Understat's), :class:`~app.workbench.fill.Fill` (what WhoScored knows that Understat has not published), :class:`~app.workbench.running.Running` (Sofascore's running data, lined up the same way), :class:`~app.workbench.datasets.Datasets` (the scouting datasets), :class:`~app.workbench.shortlist.Shortlist` and
   :class:`~app.workbench.diagnostics.Diagnostics` (the connection check);
 * one page each in :mod:`app.workbench.pages`: briefing, league, scout (and teams), player, team, compare, matches, search, dictionary, data.
 
@@ -42,6 +42,7 @@ from app.workbench.ages import Ages
 from app.workbench.datasets import Datasets
 from app.workbench.diagnostics import Diagnostics
 from app.workbench.links import EventLinks
+from app.workbench.running import Running
 from app.workbench.memo import Memo
 from app.workbench.pages.briefing import BriefingPage
 from app.workbench.pages.compare import ComparePage
@@ -103,6 +104,7 @@ class Workbench:
         self.ages = Ages(self)
         self.fill = Fill(self)
         self.links = EventLinks(self)
+        self.running = Running(self)
         self.datasets = Datasets(self)
         self.shortlist = Shortlist(self)
         self.favourites = Favourites(self)

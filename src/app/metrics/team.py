@@ -6,6 +6,8 @@ Frame arrays a team metric may use (one entry per team in a league season; the t
 * its match pages, for / against (``s_*`` and ``sa_*``): shot-level sums
 * event data, for / against (``w_*`` and ``wa_*``): every counter of :mod:`app.events.counters`; ``w_matches`` is how many
   matches have event data (event metrics are per *those* matches)
+* running data (``r_*``): Sofascore's tracking, the sums of every player's numbers: ``r_km r_run_km r_hsr_km r_sprint_km r_sprints``; ``r_matches`` is how
+  many matches have it for every player of the side (running metrics are per *those* matches)
 * the squad:  ``squad_age players_used``
 
 "Against" metrics are the opponents' totals against this team, so ``wa_passes`` is passes the opposition made against it.
@@ -25,6 +27,7 @@ GROUPS: tuple[Group, ...] = (
     Group("setpieces", "Set pieces", "Corners, free kicks, throw-ins and penalties.", level="team"),
     Group("goalkeeping", "Goalkeeping", "Shot-stopping and the goals conceded against the chances faced.", level="team"),
     Group("discipline", "Discipline", "Fouls, cards and offsides.", level="team"),
+    Group("running", "Running", "How far and how fast the side runs, from Sofascore's tracking: per match it tracked.", level="team"),
     Group("squad", "Squad", "Who plays: age and how many players the manager has used.", level="team"),
 )
 
@@ -32,6 +35,7 @@ U = {"source": "understat", "needs": "base", "level": "team"}
 S = {"source": "understat", "needs": "shots", "level": "team"}
 W = {"source": "whoscored", "needs": "events", "level": "team"}
 BOTH = {"source": "both", "needs": "events", "level": "team"}
+RUN = {"source": "sofascore", "needs": "running", "level": "team"}
 
 
 def pg(key, label, short, group, num, *, decimals=2, hib=True, per="matches", formula, inputs, what, read="", caveat="", src=U, unit="pergame", **kw):
@@ -178,6 +182,18 @@ TEAM_METRICS: tuple[Metric, ...] = (
     pg("fouled_pg", "Fouls won per game", "Fouled/g", "discipline", "w_fouled", per="w_matches", decimals=1, formula="fouls suffered ÷ matches", inputs=("w_fouled", "w_matches"), src=W, what="Fouls committed against the team."),
     pg("offsides_pg", "Offsides per game", "Offside/g", "discipline", "w_offsides", per="w_matches", decimals=1, hib=False, formula="times flagged offside ÷ matches", inputs=("w_offsides", "w_matches"), src=W, what="Times the team's players were caught offside."),
     pg("offsides_won_pg", "Offsides won per game", "OffsideW/g", "discipline", "w_offside_won", per="w_matches", decimals=1, formula="opponents caught offside by the team's line ÷ matches", inputs=("w_offside_won", "w_matches"), src=W, what="Times the team's defence caught an opponent offside.", read="Higher means an active offside trap."),
+
+    # ------------------------------------------------------------------ running (Sofascore's tracking)
+    counter("run_played", "Matches tracked", "Tracked", "running", hib=None, formula="Stored matches in which Sofascore tracked every player of the side", inputs=("r_matches",), num="r_matches", **RUN,
+            what="The matches behind the side's running numbers.", read="Running data is read for at most about 20 matches a week, newest first, so it covers recent matches."),
+    pg("km_pg", "Distance per match", "km/g", "running", "r_km", per="r_matches", decimals=1, hib=None, src=RUN, formula="kilometres covered by all its players ÷ matches tracked", inputs=("r_km", "r_matches"),
+       what="How far the whole side ran in a match, substitutes included.", read="Usually 105 to 120 km. Work rate, not quality: a side that keeps the ball runs less."),
+    pg("hsr_pg", "High-speed running per match", "HSR/g", "running", "r_hsr_km", per="r_matches", decimals=1, hib=None, src=RUN, formula="kilometres Sofascore counts as high-speed running ÷ matches tracked",
+       inputs=("r_hsr_km", "r_matches"), what="Distance the side covered at high speed in a match.", caveat="The speed bands are Sofascore's own."),
+    pg("sprint_km_pg", "Sprint distance per match", "Sprint km/g", "running", "r_sprint_km", per="r_matches", decimals=2, hib=None, src=RUN, formula="kilometres Sofascore counts as sprinting ÷ matches tracked",
+       inputs=("r_sprint_km", "r_matches"), what="Distance the side covered sprinting in a match.", caveat="The speed bands are Sofascore's own."),
+    pg("sprints_pg", "Sprints per match", "Sprints/g", "running", "r_sprints", per="r_matches", decimals=0, hib=None, src=RUN, formula="sprints by all its players ÷ matches tracked",
+       inputs=("r_sprints", "r_matches"), what="How many sprints the side made in a match."),
 
     # ------------------------------------------------------------------ squad
     counter("squad_age", "Squad age", "Age", "squad", level="team", unit="age", decimals=1, hib=None, formula="minutes-weighted mean age of the team's players", inputs=("squad_age",), source="espn", needs="base", what="The average age of the team, weighted by minutes played.", read="Players without a confirmed age are left out."),

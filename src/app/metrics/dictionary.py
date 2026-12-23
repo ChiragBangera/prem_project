@@ -61,7 +61,7 @@ SOURCES: list[dict] = [
         "key": "whoscored", "name": "WhoScored (event data)", "kind": "web page, read by a browser (soccerdata)",
         "what": "Opta-style event data: every pass, tackle, duel, shot, save and card of a match (about 1,500 events), each with its position on the pitch, plus line-ups, formations, referee and a performance rating for each player.",
         "how": "Read match by match through a hidden browser (about 15 seconds each) the first time, then kept in this computer's own store exactly as it was served. Everything else is worked out from that stored copy, so a new definition or chart never needs the website again.",
-        "limits": "Positions are on a 0-100 pitch seen from the acting team's attacking direction. There is no tracking of players or the ball, so distance covered, sprints and high-intensity runs cannot be shown and are not estimated. There is no pressure event and no carry event (carries here are estimated). Its ratings are proprietary.",
+        "limits": "Positions are on a 0-100 pitch seen from the acting team's attacking direction. There is no tracking of players or the ball, so it has no distance covered, sprints or high-intensity runs (those come from Sofascore, below) and none is estimated. There is no pressure event and no carry event (carries here are estimated). Its ratings are proprietary.",
         "parts": [
             {"name": "Match document", "fields": [
                 ("events[]", "Every event: type, outcome, team, player, minute and second, where it happened (x, y) and where it ended (endX, endY), and qualifiers that say how."),
@@ -71,6 +71,20 @@ SOURCES: list[dict] = [
                 ("referee, venueName, attendance, startTime, ftScore, htScore", "The match facts."),
             ]},
         ],
+    },
+    {
+        "key": "sofascore", "name": "Sofascore (running data)", "kind": "web service, read by a browser, only with Sofascore's consent",
+        "what": "How far and how fast each player ran in a match, from Sofascore's tracking: distance covered, the distance in its running, high-speed and sprint bands, the number of sprints and his top speed.",
+        "how": "Sofascore's terms forbid reading it automatically without its consent, so it stays switched off (on the Data page) unless you have that consent. Then it keeps to the terms agreed: the Premier League and Serie A only, finished matches only, at most 20 matches a week, newest first, several seconds between requests and one request per match. A match is read once and kept on this computer; nothing is passed on.",
+        "limits": "Only matches Sofascore tracked. At 20 matches a week it covers the recent rounds, not whole earlier seasons. The speed bands are Sofascore's own. Goalkeepers are not ranked on it.",
+        "parts": [{"name": "Line-ups (one per match)", "fields": [
+            ("player.id, name, position, substitute", "Who played, and whether he came off the bench. Matched to Understat players by the same strict rule as the event data: a name it cannot place with certainty is left out."),
+            ("statistics.minutesPlayed", "His minutes: every running number per 90 is over these."),
+            ("statistics.kilometersCovered", "Distance covered, in kilometres."),
+            ("statistics.metersCoveredRunningKm, metersCoveredHighSpeedRunningKm, metersCoveredSprintingKm", "The distance in each of Sofascore's speed bands. In kilometres, despite the names."),
+            ("statistics.numberOfSprints", "Separate sprints."),
+            ("statistics.topSpeed", "His fastest speed, in km/h."),
+        ]}],
     },
     {
         "key": "espn", "name": "ESPN squad lists", "kind": "web service (public JSON)",
@@ -122,7 +136,7 @@ CONCEPTS: list[dict] = [
         ("per90", "Per 90", "A count scaled to a full match: count × 90 ÷ minutes.", "The fair way to compare players with different minutes. Event data uses its own scaled minutes (a full match is 90 whatever the stoppage time)."),
         ("pergame", "Per game", "For teams: a count divided by the matches played.", "Event metrics use only the matches that have event data."),
         ("percentile", "Percentile", "The share of comparable players (or teams) he is above on a metric. 50 is average, 90 is better than nine in ten.", "Every percentile reads higher is better, including cards and fouls, where fewer is better. For style metrics (possession, long-ball share) higher simply means more of it."),
-        ("pool", "Peer pool", "The players a percentile is measured against: same role group, enough minutes.", "The minutes needed scale with how far into the season it is (about a quarter of a full-time player's minutes, between 180 and 900). Event metrics have their own pool: only players who have event data."),
+        ("pool", "Peer pool", "The players a percentile is measured against: same role group, enough minutes.", "The minutes needed scale with how far into the season it is (about a quarter of a full-time player's minutes, between 180 and 900). Event metrics have their own pool: only players who have event data. Running metrics likewise: only players with running data."),
         ("shrinkage", "Small-sample adjustment", "Rankings pull a rate toward the pool average in proportion to how little football stands behind it.", "A substitute with one lucky cameo does not top a leaderboard. The table shows the raw value; only the percentile uses the adjusted one. Ratios are pulled by their attempts (a pass rate from ten passes is pulled hard)."),
         ("unknown", "Blank, not zero", "A value the data cannot give is left blank.", "A player with no event data has no tackles recorded, which is not the same as none. A statistic built from match pages is blank unless nearly every match of the season is stored. The app never guesses an age or a link."),
         ("sample", "Sample size", "Minutes played. Under about 450 minutes, per-90 rates swing wildly.", "Players below the pool minimum are marked small sample and faded."),

@@ -11,6 +11,7 @@ import { Contributors } from "../ui/matchcontrib.js";
 import { setQuery, useLocation } from "../lib/router.js";
 import { DataTable } from "../ui/table.js";
 import { MovesSection } from "../ui/matchmoves.js";
+import { RunningSection } from "../ui/matchrunning.js";
 import { ShotBoard } from "../ui/shotboard.js";
 import { XgRace } from "../charts/race.js";
 import { Frame, AxisY, niceTicks, scaleBand, scaleLinear } from "../charts/core.js";
@@ -146,7 +147,10 @@ function Scoreboard({ d, c, hasXg }) {
 function MatchView({ d, live }) {
   const scope = useScope();
   const query = useLocation().query;
-  const view = VIEWS.some((v) => v.value === query.view) ? query.view : query.tab === "deep" ? "players" : "overview";
+  const rq = useApi(`/api/match/${d.report.fixture.id}/running`, { league: scope.league, season: scope.season }, d.live ? { staleMs: 0, persist: false } : {});
+  const run = rq.data?.running;
+  const views = run?.available || query.view === "running" ? [...VIEWS.slice(0, -1), { value: "running", label: "Running" }, VIEWS[VIEWS.length - 1]] : VIEWS;
+  const view = views.some((v) => v.value === query.view) ? query.view : query.tab === "deep" ? "players" : "overview";
   const tab = query.tab === "deep" ? "deep" : query.tab === "events" ? "events" : "quick";
   const [period, setPeriod] = useState("all");
   const { report: r, insights, scope: dscope, meta, stats } = d;
@@ -218,12 +222,13 @@ function MatchView({ d, live }) {
     <span class="wide-page" hidden></span>
     ${d.live ? html`<${LiveNotice} d=${live} />` : html`<${DataNotices} scope=${dscope} meta=${meta} />`}
     <${Scoreboard} d=${d} c=${c} hasXg=${hasXg} />
-    <div class="viewbar"><${Tabs} label="Match sections" value=${view} onChange=${(v) => setQuery({ view: v === "overview" ? null : v, tab: null })} tabs=${VIEWS} /></div>
+    <div class="viewbar"><${Tabs} label="Match sections" value=${view} onChange=${(v) => setQuery({ view: v === "overview" ? null : v, tab: null })} tabs=${views} /></div>
     ${view === "shots" ? shots
       : view === "passing" ? needsEvents(c ? html`<${PassingSection} c=${c} f=${f} period=${period} onPeriod=${setPeriod} />` : null)
       : view === "moves" ? needsEvents(c ? html`<${MovesSection} c=${c} f=${f} period=${period} onPeriod=${setPeriod} hrefOf=${hrefOf} />` : null)
       : view === "defending" ? needsEvents(c ? html`<${DefendingSection} c=${c} f=${f} period=${period} onPeriod=${setPeriod} />` : null)
       : view === "lineups" ? needsEvents(c ? html`<${LineupsSection} c=${c} f=${f} hrefOf=${hrefOf} />` : null)
+      : view === "running" ? (rq.loading && !rq.data ? html`<div class="card"><div class="card-body muted">Loading the running data…</div></div>` : html`<${RunningSection} run=${run} f=${f} scope=${scope} />`)
       : view === "players" ? players : overview}
   `;
 }

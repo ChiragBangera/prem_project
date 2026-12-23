@@ -23,6 +23,7 @@ function Coverage({ d, def }) {
   const notes = [];
   if (d.player.games && c.played < d.player.games) notes.push(`Drawn from ${c.played} of his ${d.player.games} appearances: the others have no stored match page yet, so they are left out of every line (never counted as zero) and the season line stops short of his profile figure. The Data page shows what is being fetched.`);
   if (def.needs === "events" && c.events < c.played) notes.push(`This metric needs event data, which covers ${c.events} of his ${c.played} stored appearances.`);
+  if (def.needs === "running" && (c.running ?? 0) < c.played) notes.push(`This metric needs running data from Sofascore, which covers ${c.running ?? 0} of his ${c.played} stored appearances (at most about 20 matches a week are read, newest first).`);
   return notes.length ? html`<${Notice} icon="info">${notes.join(" ")}</${Notice}>` : null;
 }
 

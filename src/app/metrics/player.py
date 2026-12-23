@@ -7,6 +7,7 @@ Frame arrays a player metric may use (the player dataset builder fills them; a m
 * match pages (``s_*``):   shot-level sums over the season's stored Understat match pages (only when nearly every match is stored),
                            plus ``starts``
 * event data (``w_*``):    every counter of :mod:`app.events.counters` for the player, prefixed ``w_`` (``w_min`` is event minutes)
+* running data (``r_*``):  Sofascore's tracking over his tracked matches: ``r_min r_km r_run_km r_hsr_km r_sprint_km r_sprints r_top r_matches``
 
 Reading a declaration: ``rate("tackles90", ..., num="w_tackles", per="w_min")`` is ``90 * w_tackles / w_min``.
 """
@@ -26,6 +27,7 @@ GROUPS: tuple[Group, ...] = (
     Group("possession", "Dribbling and possession", "Beating opponents, keeping the ball, and where he is on the ball."),
     Group("defending", "Defending", "Winning the ball back and stopping attacks."),
     Group("duels", "Duels", "One-against-one contests: tackles, aerial duels and who wins them."),
+    Group("running", "Running", "How far and how fast he runs, from Sofascore's tracking of each match: per 90 of the minutes it tracked."),
     Group("goalkeeping", "Goalkeeping", "Stopping shots, claiming crosses and sweeping up."),
     Group("setpieces", "Set pieces", "Corners, free kicks, throw-ins and penalties."),
     Group("discipline", "Discipline", "Fouls, cards and offsides."),
@@ -38,6 +40,9 @@ U = {"source": "understat", "needs": "base"}     # Understat's league table
 S = {"source": "understat", "needs": "shots"}    # Understat's match pages (shot by shot)
 W = {"source": "whoscored", "needs": "events"}   # WhoScored event data
 BOTH = {"source": "both", "needs": "events"}
+R = {"source": "sofascore", "needs": "running"}   # Sofascore's running data
+OUTFIELD = ("ATT", "MID", "DEF")
+_BANDS = "The speed bands are Sofascore's own: compare players with each other here, not with another provider's figures."
 
 PLAYER_METRICS: tuple[Metric, ...] = (
     # ------------------------------------------------------------------ availability
@@ -302,6 +307,31 @@ PLAYER_METRICS: tuple[Metric, ...] = (
           what="The share of all aerial duels (anywhere on the pitch) he won.", read="Matters most for centre-backs and target forwards."),
     rate("aerialwon90", "Aerial duels won per 90", "AerialsW/90", "duels", "w_aerial_won", per="w_min", decimals=1, k=360.0, formula="aerial duels won × 90 ÷ event minutes", inputs=("w_aerial_won", "w_min"), **W,
          what="Aerial duels he won, per 90."),
+
+    # ------------------------------------------------------------------ running (Sofascore's tracking)
+    counter("run_minutes", "Minutes tracked", "Min tracked", "running", hib=None, formula="Sum of his minutes in the stored matches Sofascore tracked", inputs=("r_min",), num="r_min",
+            **R, roles=OUTFIELD, what="The minutes behind his running numbers: only matches Sofascore tracked count, and only those read so far (at most about 20 a week).",
+            read="The sample behind every running number. One match is a snapshot of a role and a game, not a profile."),
+    rate("km90", "Distance per 90", "km/90", "running", "r_km", per="r_min", decimals=1, hib=None, k=180.0, min_den=30.0, roles=OUTFIELD,
+         formula="kilometres covered × 90 ÷ minutes tracked", inputs=("r_km", "r_min"), **R,
+         what="Distance covered, in kilometres, per 90 minutes on the pitch in the tracked matches.",
+         read="Central midfielders cover the most, around 11 to 12 km; centre-backs and strikers less. Work rate, not quality: a side that keeps the ball runs less.",
+         caveat="Per 90 flatters a substitute, who plays the faster minutes of a match. Blank under 30 minutes tracked."),
+    rate("run_km90", "Running distance per 90", "Run km/90", "running", "r_run_km", per="r_min", decimals=2, hib=None, k=180.0, min_den=30.0, roles=OUTFIELD,
+         formula="kilometres Sofascore counts as running × 90 ÷ minutes tracked", inputs=("r_run_km", "r_min"), **R,
+         what="Distance Sofascore counts as running (faster than a jog), per 90.", read="How much of his work is done at pace.", caveat=_BANDS),
+    rate("hsr90", "High-speed running per 90", "HSR/90", "running", "r_hsr_km", per="r_min", decimals=2, hib=None, k=180.0, min_den=30.0, roles=OUTFIELD,
+         formula="kilometres Sofascore counts as high-speed running × 90 ÷ minutes tracked", inputs=("r_hsr_km", "r_min"), **R,
+         what="Distance Sofascore counts as high-speed running, per 90.", read="The intense running: pressing, recovery runs and runs in behind. Wide players and full-backs lead it.", caveat=_BANDS),
+    rate("sprint_km90", "Sprint distance per 90", "Sprint km/90", "running", "r_sprint_km", per="r_min", decimals=2, hib=None, k=180.0, min_den=30.0, roles=OUTFIELD,
+         formula="kilometres Sofascore counts as sprinting × 90 ÷ minutes tracked", inputs=("r_sprint_km", "r_min"), **R,
+         what="Distance Sofascore counts as sprinting, per 90.", read="Usually a few hundred metres a match; more for players who attack space.", caveat=_BANDS),
+    rate("sprints90", "Sprints per 90", "Sprints/90", "running", "r_sprints", per="r_min", decimals=1, hib=None, k=180.0, min_den=30.0, roles=OUTFIELD,
+         formula="sprints × 90 ÷ minutes tracked", inputs=("r_sprints", "r_min"), **R,
+         what="Separate sprints, per 90.", read="How often he hits top gear, whatever the length of each run.", caveat=_BANDS),
+    counter("top_speed", "Top speed", "Top km/h", "running", unit="kmh", decimals=1, formula="The fastest speed recorded for him in any tracked match", inputs=("r_top",), num="r_top",
+            **R, roles=OUTFIELD, what="His fastest speed in the tracked matches, in km/h.", read="Above about 33 km/h is very quick for a footballer.",
+            caveat="A maximum, not an average: each match tracked can only raise it, so compare players with a similar number of matches."),
 
     # ------------------------------------------------------------------ goalkeeping
     rate("saves90", "Saves per 90", "Saves/90", "goalkeeping", "w_gk_saves", per="w_min", decimals=2, hib=None, k=720.0, roles=("GK",), formula="saves × 90 ÷ event minutes", inputs=("w_gk_saves", "w_min"), **W,

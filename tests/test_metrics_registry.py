@@ -7,6 +7,7 @@ import math
 import numpy as np
 import pytest
 
+from app.analytics.players import RUN_FIELDS
 from app.events import counters as C
 from app.metrics import player as P
 from app.metrics import team as T
@@ -29,6 +30,8 @@ def known_input(name: str, level: str) -> bool:
         return name.split("_", 1)[1] in C.COUNTERS or name in ("w_matches",)
     if name.startswith(("s_", "sa_")):
         return name.split("_", 1)[1] in SHOT_FIELDS
+    if name.startswith("r_"):   # running data: the player builder sets every RUN_FIELDS sum, the team builder the distances and sprints
+        return name[2:] in ({*RUN_FIELDS, "matches"} if level == "player" else {"km", "run_km", "hsr_km", "sprint_km", "sprints", "matches"})
     return name in (UNDERSTAT if level == "player" else TEAM_HISTORY) or name in PLAYER_KEYS | TEAM_KEYS
 
 
@@ -44,12 +47,14 @@ def test_every_declaration_is_complete_and_consistent(metrics, groups):
     for m in metrics:
         assert m.group in known_groups, m.key
         assert m.label and m.short and m.what and m.formula and m.inputs, f"{m.key} needs a label, a short name, a definition, a formula and its inputs"
-        assert m.needs in ("base", "shots", "events") and m.source in ("understat", "whoscored", "both", "espn", "derived") and m.kind in ("raw", "derived")
-        assert m.unit in ("per90", "pergame", "total", "count", "share", "ratio", "rating", "age", "metres", "pitch", "score"), (m.key, m.unit)
+        assert m.needs in ("base", "shots", "events", "running") and m.source in ("understat", "whoscored", "both", "sofascore", "espn", "derived") and m.kind in ("raw", "derived")
+        assert m.unit in ("per90", "pergame", "total", "count", "share", "ratio", "rating", "age", "metres", "kmh", "pitch", "score"), (m.key, m.unit)
         assert m.hib in (True, False, None) and m.decimals in (0, 1, 2, 3)
         assert set(m.roles) <= {"ATT", "MID", "DEF", "GK"} and m.roles
         assert m.needs != "events" or m.source in ("whoscored", "both"), m.key     # a metric that needs event data says its source is the event data
         assert m.needs != "shots" or m.source == "understat", m.key                # ...and one that needs match pages is an Understat figure
+        assert (m.needs == "running") == (m.source == "sofascore"), m.key          # ...and running data is Sofascore's, and only that
+        assert m.needs != "running" or all(i.startswith("r_") for i in m.inputs), m.key
     assert all(any(m.group == g.key for m in metrics) for g in groups), "an empty group would be an empty heading in the column picker"
 
 
