@@ -186,6 +186,21 @@ def test_a_match_names_cannot_place_is_placed_by_date_and_score_only_when_exactl
     assert links[1].id == 10 and 2 not in links and [m["game"] for m in unlinked] == [2]         # two fixtures share 1-0 that day: refuse to guess
 
 
+def test_auto_matching_does_not_pick_the_first_of_two_identical_candidate_matches(events):
+    for game in (1, 2):
+        events.ingest("EPL", 2025, game, raw_doc(home="Everton", away="Arsenal", score="1 : 1", day="2025-09-01"))
+    fixtures = [fixture(12, "2025-09-01", "Everton", "Arsenal", 1, 1)]
+    links, _, unlinked = link_fixtures(events.season("EPL", 2025), fixtures)
+    assert links == {}
+    assert {m["game"] for m in unlinked} == {1, 2}
+
+
+def test_an_unknown_club_cannot_link_on_date_alone():
+    events = {"teams": {"Zorb": {"name": "Zorb", "log": [{"home": True, "opp": "Quux", "date": "2025-09-01", "game": 1, "score": None}]}}}
+    fixtures = [fixture(12, "2025-09-01", "Everton", "Arsenal", 1, 1)]
+    assert link_fixtures(events, fixtures)[0] == {}
+
+
 def test_players_the_names_miss_are_found_in_the_matches_both_sources_saw(events):
     def doc(day, minutes_on):
         ev_ = [ev("Pass", 1, minute=m) for m in range(1, 40)] + [ev("SubstitutionOn", 2, minute=minutes_on), *[ev("Pass", 2, minute=minutes_on + i) for i in range(1, 15)], end(100)]
@@ -209,6 +224,14 @@ def test_players_the_names_miss_are_found_in_the_matches_both_sources_saw(events
     assert found == {77: 2}                       # shares "Cherki", came off the bench in every match; "Other" shares no word of his name
     two = link_by_lineups([season["players"][2], {**season["players"][2], "id": 3}], us, pages, links, teams)
     assert two == {}                              # two people claiming the same candidate: leave both alone
+
+
+def test_livramento_links_under_both_given_names_at_the_same_club():
+    ws = {1: {"id": 1, "name": "Tino Livramento", "teams": {"Newcastle": 168}, "min": 168}}
+    players = [understat(10, "Valentino Livramento", "Newcastle United")]
+    linked, left = link_season(ws, players)
+    assert {uid: row["id"] for uid, row in linked.items()} == {10: 1}
+    assert left == []
 
 
 def test_players_link_on_name_words_and_club():

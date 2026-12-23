@@ -10,6 +10,12 @@ from collections.abc import Iterable
 
 from app.data.models import PlayerSeason
 from app.data.people import Person, link_people, name_words, plays_for as _plays_for  # noqa: F401  (re-exported for callers and tests)
+from app.leagues import fold
+
+PLAYER_ALIASES = {
+    # Newcastle's player profile confirms both given names.
+    "tino livramento": ["Valentino Livramento"],
+}
 
 
 def link_season(totals: dict[int, dict], players: Iterable[PlayerSeason], alias: dict[str, str] | None = None) -> tuple[dict[int, dict], list[dict]]:
@@ -23,7 +29,8 @@ def link_season(totals: dict[int, dict], players: Iterable[PlayerSeason], alias:
     """
     alias = alias or {}
     by_key = {t["id"]: t for t in totals.values()}
-    people = [Person(key=t["id"], name=t["name"], clubs=sorted({alias.get(team, team) for team, minutes in t["teams"].items() if minutes > 0 and team}), weight=t["min"])
+    people = [Person(key=t["id"], name=t["name"], clubs=sorted({alias.get(team, team) for team, minutes in t["teams"].items() if minutes > 0 and team}),
+                     weight=t["min"], alt_names=PLAYER_ALIASES.get(fold(t["name"]), []))
               for t in totals.values()]
     linked, left = link_people(people, players)
     unlinked = [
@@ -39,7 +46,6 @@ from datetime import date as _date  # noqa: E402
 from collections.abc import Mapping  # noqa: E402
 
 from app.data.models import Fixture, MatchPage  # noqa: E402
-from app.leagues import fold  # noqa: E402
 
 
 def _days(a: str, b: str) -> int | None:
@@ -79,7 +85,7 @@ def link_fixtures(rollup: dict, fixtures: Iterable[Fixture]) -> tuple[dict[int, 
         gap = _days(m["date"], f.date)
         if gap is None or gap > 1:
             return False
-        if m["score"] and (m["score"][0] != f.hg or m["score"][1] != f.ag):
+        if not m["score"] or tuple(m["score"]) != (f.hg, f.ag):
             return False
         if names:
             return _plays_for([m["home"]], [f.home]) and _plays_for([m["away"]], [f.away])
@@ -87,19 +93,28 @@ def link_fixtures(rollup: dict, fixtures: Iterable[Fixture]) -> tuple[dict[int, 
         # match Understat has not published (its own fixture is not among the played ones), not this fixture
         return club(m["home"]) in (None, f.home) and club(m["away"]) in (None, f.away)
 
+    claimed_by_name: set[int] = set()
     for names in (True, False):
-        for m in matches:
-            if m["game"] in links:
-                continue
-            found = [f for f in played if f.id not in used and fits(m, f, names=names)]
-            if len(found) == 1:
-                links[m["game"]] = found[0]
+        offers = {
+            m["game"]: [f for f in played if f.id not in used and fits(m, f, names=names)]
+            for m in matches if m["game"] not in links and (names or m["game"] not in claimed_by_name)
+        }
+        claims: dict[int, int] = {}
+        for found in offers.values():
+            for f in found:
+                claims[f.id] = claims.get(f.id, 0) + 1
+        for game, found in offers.items():
+            if len(found) == 1 and claims[found[0].id] == 1:
+                links[game] = found[0]
                 used.add(found[0].id)
+        if names:
+            claimed_by_name = {game for game, found in offers.items() if found}
+            used.update(claims)  # keep ambiguous name matches out of the weaker date-and-score pass
     votes: dict[str, dict[str, int]] = {}
     for m in matches:
-        f = links.get(m["game"])
-        if f is not None:
-            for ws, us in ((m["home"], f.home), (m["away"], f.away)):
+        linked = links.get(m["game"])
+        if linked is not None:
+            for ws, us in ((m["home"], linked.home), (m["away"], linked.away)):
                 votes.setdefault(ws, {}).setdefault(us, 0)
                 votes[ws][us] += 1
     teams = {ws: max(v, key=v.__getitem__) for ws, v in votes.items()}
