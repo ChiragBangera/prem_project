@@ -1,11 +1,11 @@
-"""How much the background updater may fetch from each source in a day, and how much it has used.
+"""How much the background updater has read from each source today, and a daily limit for whoever wants one.
 
-The sources are public websites read without an agreement, so the updater behaves like a patient reader, not a crawler: a new install
-with five leagues and two seasons to fill gets there over days, a little at a time, instead of in one long burst. Pages a person opens
-are fetched at once and are not held back by this; they are counted all the same, so the Data page tells the whole story.
+There is no limit unless a person sets one. Until December 2026 there was (300 Understat pages and 40 WhoScored matches a day), and it kept a
+new install from filling its season for days, when what keeps a public website willing to answer is not the day's total but the pace: one page
+at a time, with a pause before the next. The pace is the fetchers' own (see :mod:`app.events.fetch` and the Understat client) and has no switch.
 
 Counts are kept per local calendar day in the store (shared with the separate event-fetcher process), and days older than a week are
-dropped as new ones are written.
+dropped as new ones are written. Pages a person opens are counted and never held back.
 """
 
 from __future__ import annotations
@@ -17,11 +17,23 @@ from typing import Any
 
 PREFIX = "budget:"
 # Understat match pages, WhoScored matches caught up on (about 15 s of browsing each), and WhoScored matches read at half time or full
-# time on the day they are played. The last one is not a setting: the updater works it out from the day's fixtures (see AutoSync).
-DEFAULT_LIMITS = {"understat": 300, "whoscored": 40, "matchday": 20}
-CEILINGS = {"understat": 5000, "whoscored": 400, "matchday": 400}
+# time on the day they are played.
+SOURCES = ("understat", "whoscored", "matchday")
 SETTABLE = ("understat", "whoscored")
+CEILINGS = {"understat": 5000, "whoscored": 400}
+UNLIMITED = 1_000_000_000    # what is "left" without a limit: a number, so callers can compare and take the smaller of two
 KEEP_DAYS = 7
+
+
+def chosen_limits(saved: dict | None) -> dict[str, int | None]:
+    """The daily limits a person set, from the saved preferences; None where there is none.
+
+    Preferences saved before limits became optional hold the old defaults, written there with whatever else was changed: they were never
+    anyone's choice, so they do not count (``limits_set`` marks the ones that are)."""
+    held = (saved or {}).get("limits") or {}
+    if not (saved or {}).get("limits_set"):
+        held = {}
+    return {s: None if held.get(s) is None else max(0, min(int(held[s]), CEILINGS[s])) for s in SETTABLE}
 
 
 class Budget:
@@ -36,15 +48,17 @@ class Budget:
     def _key(self, source: str, day: str | None = None) -> str:
         return f"{PREFIX}{source}:{day or self.day()}"
 
-    def limit(self, source: str) -> int:
-        value = (self._limits() or {}).get(source, DEFAULT_LIMITS[source])
-        return max(0, min(int(value), CEILINGS[source]))
+    def limit(self, source: str) -> int | None:
+        """Today's limit, or None when nobody set one."""
+        value = (self._limits() or {}).get(source)
+        return None if value is None else max(0, min(int(value), CEILINGS.get(source, UNLIMITED)))
 
     def used(self, source: str) -> int:
         return int((self.store.kv_get(self._key(source)) or {}).get("n", 0))
 
     def left(self, source: str) -> int:
-        return max(0, self.limit(source) - self.used(source))
+        limit = self.limit(source)
+        return UNLIMITED if limit is None else max(0, limit - self.used(source))
 
     def spend(self, source: str, n: int = 1) -> int:
         if n <= 0:
@@ -61,4 +75,5 @@ class Budget:
                 self.store.kv_delete(key)
 
     def summary(self) -> dict:
-        return {source: {"used": self.used(source), "limit": self.limit(source), "left": self.left(source)} for source in DEFAULT_LIMITS} | {"day": self.day()}
+        """Per source: read today, the limit and what is left of it (both None without one)."""
+        return {s: {"used": self.used(s), "limit": (limit := self.limit(s)), "left": None if limit is None else self.left(s)} for s in SOURCES} | {"day": self.day()}

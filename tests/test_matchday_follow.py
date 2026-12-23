@@ -233,7 +233,6 @@ def test_a_half_time_read_that_caught_the_end_of_the_first_half_is_made_again_in
             ledger.note_matchday(wb.store, "EPL", 2026, 1003, elapsed="45+")
             now[0] = ROUND_TWO + matchclock.HT_READ_LAST
             assert wb.auto.matchday(now[0])[0] == {}                                     # and never once the second half has started
-            assert wb.auto.matchday_allowance() == 4 * 2 + 6 + 10                         # room for a favourite's extra half-time reads
         finally:
             await wb.close()
 
@@ -427,6 +426,184 @@ def test_a_finished_match_stored_later_is_shown_from_whoscored_until_understat_p
             other["home"]["name"], other["away"]["name"] = "Someone", "Else"
             wb.events.ingest("EPL", 2026, 78, other)
             assert wb.matches.stored_games(ls.data) == {1003: 77}
+        finally:
+            await wb.close()
+
+    run(go())
+
+
+def test_stale_league_table_can_use_finished_whoscored_results(tmp_path, monkeypatch):
+    async def go():
+        wb = make(tmp_path)
+        try:
+            fetched = await wb.repo.league("EPL", 2026)
+            fetched.meta.stale = True
+
+            async def scope(*_args):
+                return "EPL", 2026, fetched, {"league": "EPL", "season": 2026}
+
+            monkeypatch.setattr(wb.seasons, "scope", scope)
+            for fid, game in ((1002, 76), (1003, 77), (1004, 78)):
+                f = fixture(wb, fid)
+                doc = page_doc("HT", 3, "2 : 1") if fid == 1004 else page_doc("FT", 6, "2 : 1")
+                doc["startTime"] = f.dt.replace(" ", "T")
+                doc["home"]["name"], doc["away"]["name"] = f.home, f.away
+                wb.events.ingest("EPL", 2026, game, doc)
+
+            result = await wb.league.page("EPL", 2026)
+            fallback = result["results_fallback"]
+            assert fallback["added_matches"] == 1
+            assert fallback["matches"] == 4
+            assert sum(row["played"] for row in fallback["table"]) == 8
+            home = next(row for row in fallback["table"] if row["team"] == fixture(wb, 1003).home)
+            assert home["form"][-1] == "w"
+            assert "xg" not in home
+            assert sum(row["played"] for row in result["table"]) == 6
+
+            filtered = await wb.league.page("EPL", 2026, venue="a", last=1)
+            away = next(row for row in filtered["results_fallback"]["table"] if row["team"] == fixture(wb, 1003).away)
+            assert (away["played"], away["gf"], away["ga"], away["pts"]) == (1, 1, 2, 0)
+
+            duplicate = page_doc("FT", 6, "3 : 2")
+            f = fixture(wb, 1003)
+            duplicate["startTime"] = f.dt.replace(" ", "T")
+            duplicate["home"]["name"], duplicate["away"]["name"] = f.home, f.away
+            assert wb.events.ingest("EPL", 2026, 79, duplicate) == "final"
+            assert (await wb.league.page("EPL", 2026))["results_fallback"] is None
+
+            fetched.meta.stale = False
+            assert (await wb.league.page("EPL", 2026)).get("results_fallback") is None
+        finally:
+            await wb.close()
+
+    run(go())
+
+
+def test_briefing_shows_confirmed_scores_and_only_future_fixtures(tmp_path):
+    async def go():
+        wb = make(tmp_path)
+        try:
+            await wb.repo.league("EPL", 2026)
+            f, overdue, future = (fixture(wb, fid) for fid in (1003, 1004, 1006))
+            wb.auto._clock = lambda: ROUND_TWO + 10 * 86400
+            doc = page_doc("FT", 6, "2 : 1")
+            doc["startTime"] = f.dt.replace(" ", "T")
+            doc["home"]["name"], doc["away"]["name"] = f.home, f.away
+            assert wb.events.ingest("EPL", 2026, 77, doc) == "final"
+
+            result = await wb.briefing.page("EPL", 2026)
+            assert result["results_coverage"] == {"added_matches": 1, "matches": 4, "as_of": f.date}
+            assert sum(row["played"] for row in result["table"]) == 8
+            assert all("xpts_gap" not in row for row in result["table"])
+            card = next(m for m in result["recent"] if m["id"] == f.id)
+            assert card["result"]["source"] == "whoscored" and card["result"]["hg"] == 2 and card["result"]["ag"] == 1
+            assert card["hxg"] is None and card["axg"] is None and card["flag"] is None
+            upcoming = {m["id"]: m for m in result["upcoming"]}
+            assert overdue.id not in upcoming and f.id not in upcoming and future.id in upcoming
+            assert upcoming[future.id]["home_xgd"] is None
+            assert result["context"]["next_kickoff"] == future.dt
+        finally:
+            await wb.close()
+
+    run(go())
+
+
+def test_event_review_distinguishes_a_rescheduled_fixture_from_a_conflict(tmp_path):
+    async def go():
+        wb = make(tmp_path)
+        try:
+            from datetime import timedelta
+
+            await wb.repo.league("EPL", 2026)
+            f = fixture(wb, 1003)
+            doc = page_doc("FT", 6, "2 : 1")
+            doc["startTime"] = (date.fromisoformat(f.date) + timedelta(days=2)).isoformat() + "T15:00:00"
+            doc["home"]["name"], doc["away"]["name"] = f.home, f.away
+            assert wb.events.ingest("EPL", 2026, 77, doc) == "final"
+
+            review = wb.links.review("EPL", 2026)
+            assert review["matches"] == []
+            assert review["pending_matches"] == 1
+            assert review["players"] == []
+            assert review["pending_players"] > 0
+            assert wb.matches.stored_games(wb.repo.cached_league("EPL", 2026)) == {f.id: 77}
+            assert (await wb.matches.report(f.id, "EPL", 2026))["report"]["fixture"]["hg"] == 2
+
+            conflict = page_doc("FT", 6, "0 : 0")
+            conflict["startTime"] = f.dt.replace(" ", "T")
+            conflict["home"]["name"], conflict["away"]["name"] = f.away, f.home
+            assert wb.events.ingest("EPL", 2026, 78, conflict) == "final"
+            review = wb.links.review("EPL", 2026)
+            assert review["matches"] == []
+            assert [(m["game"], m["reason"]) for m in review["conflicts"]] == [(78, "venue")]
+            assert review["pending_matches"] == 1
+        finally:
+            await wb.close()
+
+    run(go())
+
+
+def test_reading_event_coverage_never_refreshes_an_expired_league(tmp_path):
+    async def go():
+        wb = make(tmp_path)
+        try:
+            await wb.repo.league("EPL", 2026)
+            assert wb.events.ingest("EPL", 2026, 77, page_doc("FT", 6)) == "final"
+            wb.repo._clock = lambda: 2_000_000_000
+            wb.provider.calls.clear()
+            status = await wb.links.status()
+            assert status[0]["total"] == 3
+            assert wb.provider.calls == []
+        finally:
+            await wb.close()
+
+    run(go())
+
+
+def test_manual_match_link_invalidates_cached_match_summaries(tmp_path):
+    async def go():
+        wb = make(tmp_path)
+        try:
+            ls = (await wb.repo.league("EPL", 2026)).data
+            f = fixture(wb, 1000)
+            doc = page_doc("FT", 6, "2 : 1")
+            doc["home"]["name"], doc["away"]["name"] = f.home, f.away
+            assert wb.events.ingest("EPL", 2026, 77, doc) == "final"
+            assert f.id not in await wb.matches.summaries("EPL", 2026, ls)
+
+            wb.links.set_override("EPL", 2026, "matches", 77, f.id)
+            assert "stats" in (await wb.matches.summaries("EPL", 2026, ls))[f.id]
+
+            wb.links.set_override("EPL", 2026, "matches", 77, None)
+            assert f.id not in await wb.matches.summaries("EPL", 2026, ls)
+        finally:
+            await wb.close()
+
+    run(go())
+
+
+def test_disputed_matches_are_reported_without_suggesting_a_link(tmp_path):
+    async def go():
+        wb = make(tmp_path)
+        try:
+            await wb.repo.league("EPL", 2026)
+            for game, fid, reverse in [(77, 1000, True), (78, 1002, False)]:
+                f = fixture(wb, fid)
+                doc = page_doc("FT", 6, "2 : 2")
+                doc["startTime"] = f.date[:10] + "T15:00:00"
+                doc["home"]["name"], doc["away"]["name"] = (f.away, f.home) if reverse else (f.home, f.away)
+                assert wb.events.ingest("EPL", 2026, game, doc) == "final"
+            review = wb.links.review("EPL", 2026)
+            assert review["matches"] == []
+            conflicts = {m["game"]: m for m in review["conflicts"]}
+            assert conflicts[77]["reason"] == "venue"
+            assert conflicts[78]["reason"] == "score"
+            assert conflicts[77]["score"] == [2, 2]
+            assert conflicts[77]["understat"][0]["home"] == fixture(wb, 1000).home
+            assert conflicts[78]["understat"][0]["hg"] == fixture(wb, 1002).hg
+            status = (await wb.links.status())[0]
+            assert status["matches_unlinked"] == 0 and status["matches_conflicted"] == 2
+            assert status["matches_linked"] == 0
         finally:
             await wb.close()
 
