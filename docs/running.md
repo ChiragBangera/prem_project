@@ -1,6 +1,6 @@
 # Running it
 
-Requires Python 3.11+. The [README](../README.md#get-started) walks through downloading and installing it step by step, on Windows, macOS and Linux, with or without [uv](https://docs.astral.sh/uv/). In short, with uv:
+Requires Python 3.11+ (3.11 to 3.14 to read WhoScored with a pip install: its package declares no newer one, which pip obeys and uv does not). The [README](../README.md#get-started) walks through downloading and installing it step by step, on Windows, macOS and Linux, with or without [uv](https://docs.astral.sh/uv/). In short, with uv:
 
 ```bash
 uv sync --extra events      # with the packages that read WhoScored; add --extra dev for the tests and linters
@@ -9,7 +9,7 @@ uv run prem sync --leagues EPL --seasons 2025,2026
 uv run prem serve           # http://127.0.0.1:8000, opens a browser
 ```
 
-Without uv, make a `.venv` with `python3 -m venv .venv` and `.venv/bin/pip install -e .` (Windows: `py -m venv .venv` and `.venv\Scripts\pip install -e .`), and start it with `.venv/bin/prem` (Windows: `.venv\Scripts\prem`) wherever uv's `uv run prem` is written.
+Without uv, make a `.venv` with `python3 -m venv .venv` and `.venv/bin/pip install -e ".[events]"` (Windows: `py -3.14 -m venv .venv` and `.venv\Scripts\pip install -e ".[events]"`), and start it with `.venv/bin/prem` (Windows: `.venv\Scripts\prem`) wherever uv's `uv run prem` is written.
 
 Just want to look around first? `uv run prem serve --demo` serves a synthetic world that needs no network. It fills in its own match pages and event data in the background (current seasons first: the Premier League's is there within seconds, everything within a few minutes), so every feature, including the pitch maps, can be tried.
 

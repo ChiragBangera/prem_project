@@ -105,7 +105,7 @@ Every command and setting is listed in [docs/running.md](docs/running.md).
 
 #### Without uv (Python and pip only)
 
-You need Python 3.11 or newer (check with `python3 --version`; on Windows `py --version`). Inside `prem_project`, on macOS and Linux:
+You need Python 3.11 to 3.14 (check with `python3 --version`; on Windows `py --list` shows every one you have). On Python 3.15 pip cannot install the packages that read WhoScored yet: get 3.14 from [python.org](https://www.python.org/downloads/) beside it, or leave out `[events]` below and run on Understat alone. Inside `prem_project`, on macOS and Linux:
 
 ```bash
 python3 -m venv .venv
@@ -116,12 +116,12 @@ python3 -m venv .venv
 On Windows (Command Prompt or PowerShell):
 
 ```bat
-py -m venv .venv
+py -3.14 -m venv .venv
 .venv\Scripts\pip install -e ".[events]"
 .venv\Scripts\prem serve
 ```
 
-Write `.venv/bin/prem` (Windows: `.venv\Scripts\prem`) wherever this page says `uv run prem`. To update, run `git pull` and then `.venv/bin/pip install -e ".[events]"` again. On Debian and Ubuntu, `python3 -m venv` may ask you to run `sudo apt install python3-venv` first.
+If you have another of those Python versions, write it in place of 3.14 (on a Mac whose `python3` is 3.15, write `python3.14`). Write `.venv/bin/prem` (Windows: `.venv\Scripts\prem`) wherever this page says `uv run prem`. To update, run `git pull` and then `.venv/bin/pip install -e ".[events]"` again. On Debian and Ubuntu, `python3 -m venv` may ask you to run `sudo apt install python3-venv` first.
 
 #### Docker
 
