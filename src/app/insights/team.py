@@ -40,25 +40,29 @@ def team_insights(profile: dict, *, ucl_places: int = 4, relegation_places: int 
     ent = [{"type": "team", "name": name}]
 
     # -- table position versus process
-    gap = team["rank"] - team["rank_xpts"]
-    if played >= 6:
-        if abs(gap) >= 3 or abs(team["xpts_gap"]) >= 1.6 * math.sqrt(played) * 0.7:
+    # expected points are set against the points and the place of the matches they cover, which is every match unless Understat is behind
+    rated, points, place = team.get("xg_played", played), team.get("xg_pts", team["pts"]), team.get("rank_seen", team["rank"])
+    gap = None if place is None or team["rank_xpts"] is None else place - team["rank_xpts"]
+    over = "" if rated == played else f" over the {rated} matches that have xG"
+    if rated >= 6 and gap is not None:
+        if abs(gap) >= 3 or abs(team["xpts_gap"]) >= 1.6 * math.sqrt(rated) * 0.7:
             flattered = team["xpts_gap"] > 0
             out.append(Insight(
                 f"team.{name}.standing", "table",
-                f"{name} are {ordinal(team['rank'])} in the table but {ordinal(team['rank_xpts'])} on expected points.",
+                (f"{name} are {ordinal(place)} in the table but {ordinal(team['rank_xpts'])} on expected points." if not over
+                 else f"{name} were {ordinal(place)} on points but {ordinal(team['rank_xpts'])} on expected points{over}."),
                 (f"They have {f1(team['xpts_gap'])} more points than their chances deserve, so the position flatters them." if flattered
                  else f"They have {f1(abs(team['xpts_gap']))} fewer points than their chances deserve, so the position undersells them."),
                 tone="warning" if flattered else "positive", score=clamp_score(60 + 5 * min(abs(gap), 6)), confidence=confidence,
-                evidence=[ev("Points", team["pts"]), ev("xPTS", f1(team["xpts"])), ev("Table rank", ordinal(team["rank"])), ev("xPTS rank", ordinal(team["rank_xpts"]))],
+                evidence=[ev("Points", points), ev("xPTS", f1(team["xpts"])), ev("Table rank", ordinal(place)), ev("xPTS rank", ordinal(team["rank_xpts"]))],
                 entities=ent, link=link))
         else:
             out.append(Insight(
                 f"team.{name}.standing", "table",
-                f"{name}'s position matches their performances: {ordinal(team['rank'])} in the table, {ordinal(team['rank_xpts'])} on expected points.",
+                f"{name}'s position matches their performances{over}: {ordinal(place)} in the table, {ordinal(team['rank_xpts'])} on expected points.",
                 "There is little luck to unwind, so the current level is a fair guide to what comes next.",
                 tone="neutral", score=42, confidence=confidence,
-                evidence=[ev("Points", team["pts"]), ev("xPTS", f1(team["xpts"]))], entities=ent, link=link))
+                evidence=[ev("Points", points), ev("xPTS", f1(team["xpts"]))], entities=ent, link=link))
 
     # -- identity: what they are best and worst at
     pcts = sorted(profile["percentiles"], key=lambda p: -p["percentile"])
@@ -83,7 +87,7 @@ def team_insights(profile: dict, *, ucl_places: int = 4, relegation_places: int 
 
     # -- recent form vs season
     last6 = profile["splits"].get("last6")
-    if last6 and played >= 10:
+    if last6 and played >= 10 and last6.get("xg_played", last6["played"]) == last6["played"]:
         swing = last6["xgd_pg"] - team["xgd_pg"]
         if abs(swing) >= 0.45:
             up = swing > 0
@@ -96,7 +100,7 @@ def team_insights(profile: dict, *, ucl_places: int = 4, relegation_places: int 
 
     # -- home versus away
     home, away = profile["splits"]["home"], profile["splits"]["away"]
-    if home["played"] >= 5 and away["played"] >= 5:
+    if home.get("xg_played", home["played"]) >= 5 and away.get("xg_played", away["played"]) >= 5:
         gap_xgd = home["xgd_pg"] - away["xgd_pg"]
         gap_pts = home["pts_pg"] - away["pts_pg"]
         if abs(gap_xgd) >= 0.7:
@@ -118,7 +122,7 @@ def team_insights(profile: dict, *, ucl_places: int = 4, relegation_places: int 
 
     # -- trajectory across the season
     first, second = profile["splits"].get("first_half"), profile["splits"].get("second_half")
-    if first and second and first["played"] >= 8 and second["played"] >= 8:
+    if first and second and first.get("xg_played", first["played"]) >= 8 and second.get("xg_played", second["played"]) >= 8:
         delta = second["xgd_pg"] - first["xgd_pg"]
         if abs(delta) >= 0.5:
             out.append(Insight(
@@ -141,7 +145,7 @@ def team_insights(profile: dict, *, ucl_places: int = 4, relegation_places: int 
                 evidence=[ev("Vs weaker", f2(weak["pts_pg"])), ev("Vs stronger", f2(strong["pts_pg"]))], entities=ent, link=link))
 
     # -- luckiest / unluckiest single result
-    matches = profile["matches"]
+    matches = [m for m in profile["matches"] if m["luck"] is not None]
     if len(matches) >= 6:
         robbed = min(matches, key=lambda m: m["luck"])
         if robbed["luck"] <= -1.6 and robbed["match_id"]:
@@ -176,17 +180,18 @@ def team_insights(profile: dict, *, ucl_places: int = 4, relegation_places: int 
             evidence=[ev("Top player share", f"{round(100 * conc['top1_share'])}%"), ev("Top three", f"{round(100 * conc['top3_share'])}%")], entities=ent, link=link))
 
     for row in profile.get("squad", [])[:14]:
-        if row["shots"] >= 25 and row["xg"] > 1:
-            p = row["xg"] / row["shots"]
-            sd = math.sqrt(row["shots"] * p * (1 - p))
+        shots, goals = row.get("xg_shots", row["shots"]), row.get("xg_goals", row["goals"])    # of the matches his xG covers
+        if shots >= 25 and row["xg"] is not None and row["xg"] > 1:
+            p = row["xg"] / shots
+            sd = math.sqrt(shots * p * (1 - p))
             z = row["g_xg"] / sd if sd else 0.0
             if z >= 1.8:
                 out.append(Insight(
                     f"team.{name}.hot.{row['id']}", "finishing",
-                    f"{row['name']} has {row['goals']} goals from {f1(row['xg'])} xG: a finishing run that is unlikely to last.",
-                    f"{signed(row['g_xg'])} against expectation on {row['shots']} shots (z {signed(z, 1)}).",
+                    f"{row['name']} has {goals} goals from {f1(row['xg'])} xG: a finishing run that is unlikely to last.",
+                    f"{signed(row['g_xg'])} against expectation on {shots} shots (z {signed(z, 1)}).",
                     tone="warning", score=clamp_score(38 + 15 * min(z, 3.5)), confidence="medium",
-                    evidence=[ev("Goals", row["goals"]), ev("xG", f1(row["xg"])), ev("Shots", row["shots"])],
+                    evidence=[ev("Goals", goals), ev("xG", f1(row["xg"])), ev("Shots", shots)],
                     entities=ent + [{"type": "player", "id": row["id"], "name": row["name"]}], link=player_link(row["id"])))
                 break
 
@@ -194,7 +199,7 @@ def team_insights(profile: dict, *, ucl_places: int = 4, relegation_places: int 
     eras = profile.get("eras") or []
     if len(eras) >= 2:
         best = max(eras, key=lambda e: e["pts_pg"] if e["played"] >= 5 else -1)
-        if best["played"] >= 5:
+        if best["played"] >= 5 and best["xgd_pg"] == best["xgd_pg"]:      # (not a number when none of his matches has xG)
             out.append(Insight(
                 f"team.{name}.eras", "history",
                 f"Under {best['manager']}, {name} average {f2(best['pts_pg'])} points and {signed(best['xgd_pg'], 2)} xGD per game ({best['played']} matches).",

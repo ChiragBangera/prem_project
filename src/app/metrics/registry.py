@@ -38,6 +38,20 @@ class Frame:
     def __init__(self, n: int):
         self.n = n
         self.a: dict[str, np.ndarray] = {}
+        #: Set when some of the counts cover matches Understat has not published (a season completed from WhoScored): the same names over only
+        #: the matches Understat has. Measures built on Understat's own numbers are computed there, so xG is never set against the minutes or
+        #: goals of matches it does not cover.
+        self.understat: Frame | None = None
+        #: Likewise for plain shot counts (shots, on target, inside the box ...) when not every match's page is stored: over the matches that are.
+        self.shots: Frame | None = None
+
+    def narrowed(self, **arrays: np.ndarray) -> Frame:
+        """A frame that shares every array of this one but the ones given."""
+        out = Frame(self.n)
+        out.a = dict(self.a)
+        for name, values in arrays.items():
+            out.set(name, values)
+        return out
 
     def set(self, name: str, values: Iterable[float] | np.ndarray) -> None:
         arr = np.asarray(list(values) if not isinstance(values, np.ndarray) else values, dtype=float)
@@ -75,6 +89,13 @@ SIGNED = frozenset({"g_xg", "npg_npxg", "g_xg_z", "a_xa", "gdon90", "gd", "pts_x
 #: Metrics that describe a whole season (an age, a z-score of every shot, a share of the team's minutes) or only count matches (appearances, starts):
 #: they mean nothing for one match, so the match-by-match trend leaves them out.
 SEASON_LONG = frozenset({"age", "g_xg_z", "minutes_share", "mins_per_app", "games", "starts"})
+
+
+#: The numbers only Understat has: a measure with one of these among its inputs means something only over the matches Understat has published.
+UNDERSTAT_ONLY = frozenset({"xg", "npxg", "xa", "xgchain", "xgbuildup", "xga", "npxga", "xpts", "deep", "deep_allowed", "ppda_att", "ppda_def", "oppda_att", "oppda_def"})
+
+#: ...and the shot-level sums (``s_``, ``sa_``) that weigh a shot by its xG. The others only count shots, which WhoScored has too.
+XG_SHOTS = frozenset({"xg", "xg_np", "pen_xg", "sp_xg", "op_xg", "head_xg", "fk_xg", "big", "big_goals"})
 
 
 @dataclass(frozen=True)
@@ -116,8 +137,24 @@ class Metric:
         d["per_match"] = self.key not in SEASON_LONG
         return d
 
+    @property
+    def on_understat(self) -> bool:
+        """Whether it is built on numbers only Understat has, and so covers only the matches Understat has published."""
+        return any(i in UNDERSTAT_ONLY or (i.startswith(("s_", "sa_")) and i.split("_", 1)[1] in XG_SHOTS) for i in self.inputs)
+
+    @property
+    def on_shots(self) -> bool:
+        return any(i.startswith(("s_", "sa_")) for i in self.inputs)
+
+    def frame_of(self, f: Frame) -> Frame:
+        """The matches this measure is worked out over: all of them, or only the ones that have what it needs."""
+        if self.on_understat:
+            return f.understat or f
+        return f.shots or f if self.on_shots else f
+
     def compute(self, f: Frame) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
         """``(value, numerator, denominator)`` over the frame. Unknown where either input is unknown or the denominator is not positive."""
+        f = self.frame_of(f)
         num = f.eval(self.num)
         if num is None:
             return np.full(f.n, NAN), None, None

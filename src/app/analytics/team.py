@@ -34,7 +34,7 @@ def find_team(ls: LeagueSeason, name: str) -> Team:
 
 def _split(team: Team, matches: Sequence[TeamMatch]) -> dict:
     s = summarize(team, matches)
-    return {k: s[k] for k in ("played", "pts", "pts_pg", "xpts_pg", "xg_pg", "xga_pg", "xgd_pg", "gf_pg", "ga_pg", "ppda", "w", "d", "l")}
+    return {k: s[k] for k in ("played", "xg_played", "pts", "pts_pg", "xpts_pg", "xg_pg", "xga_pg", "xgd_pg", "gf_pg", "ga_pg", "ppda", "w", "d", "l")}
 
 
 def _match_row(m: TeamMatch, ls: LeagueSeason) -> dict:
@@ -46,42 +46,52 @@ def _match_row(m: TeamMatch, ls: LeagueSeason) -> dict:
         "opponent_short": opponent.short if opponent else (m.opponent or "")[:3].upper(),
         "venue": m.venue,
         "gf": m.gf, "ga": m.ga,
-        "xg": round(m.xg, 2), "xga": round(m.xga, 2),
+        "xg": round(m.xg, 2) if m.has_xg else None, "xga": round(m.xga, 2) if m.has_xg else None,
         "result": m.result,
         "pts": m.pts,
-        "xpts": round(m.xpts, 2),
-        "luck": round(m.pts - m.xpts, 2),
-        "deep": int(m.deep),
-        "ppda": round(m.ppda, 1) if m.ppda else None,
+        "xpts": round(m.xpts, 2) if m.has_xg else None,
+        "luck": round(m.pts - m.xpts, 2) if m.has_xg else None,
+        "deep": int(m.deep) if m.has_xg else None,
+        "ppda": round(m.ppda, 1) if m.has_xg and m.ppda else None,
         "match_id": m.match_id,
     }
 
 
 def squad_rows(ls: LeagueSeason, team: Team) -> list[dict]:
     members = [p for p in ls.players if team.name in p.teams]
-    team_xg = sum(m.xg for m in team.history)
-    team_npxg = sum(m.npxg for m in team.history)
+    team_xg = sum(m.xg for m in team.history if m.has_xg)
+    team_npxg = sum(m.npxg for m in team.history if m.has_xg)
     team_xa = sum(p.xa for p in members)
     rows = []
     for p in sorted(members, key=lambda p: -p.minutes):
+        # his xG numbers cover the matches Understat has; a man seen only in later ones has none (unknown, not zero)
+        known = p.window is None or p.window["minutes"] > 0
+
+        def num(v: float, digits: int = 2, known=known) -> float | None:
+            return round(v, digits) if known else None
+
         rows.append(
             {
                 "id": p.id, "name": p.name, "pos": p.position,
                 "games": p.games, "minutes": p.minutes,
-                "goals": p.goals, "xg": round(p.xg, 2), "npxg": round(p.npxg, 2),
-                "assists": p.assists, "xa": round(p.xa, 2), "shots": p.shots, "kp": p.key_passes,
-                "xgchain": round(p.xgchain, 2), "xgbuildup": round(p.xgbuildup, 2),
-                "share_npxg": round(safe_div(p.npxg, team_npxg), 3),
-                "share_xa": round(safe_div(p.xa, team_xa), 3),
-                "chain_share": round(safe_div(p.xgchain, team_xg), 3),
-                "g_xg": round(p.goals - p.xg, 2),
+                "goals": p.goals, "xg": num(p.xg), "npxg": num(p.npxg),
+                "assists": p.assists, "xa": num(p.xa), "shots": p.shots, "kp": p.key_passes,
+                "xgchain": num(p.xgchain), "xgbuildup": num(p.xgbuildup),
+                "share_npxg": num(safe_div(p.npxg, team_npxg), 3),
+                "share_xa": num(safe_div(p.xa, team_xa), 3),
+                "chain_share": num(safe_div(p.xgchain, team_xg), 3),
+                "g_xg": num((p.goals if p.window is None else p.window["goals"]) - p.xg),
+                "xg_goals": p.goals if p.window is None else p.window["goals"], "xg_shots": p.shots if p.window is None else p.window["shots"],
             }
         )
     return rows
 
 
-def concentration(rows: Sequence[dict]) -> dict:
-    """How dependent is the team on a few players for chances?"""
+def concentration(rows: Sequence[dict]) -> dict | None:
+    """How dependent is the team on a few players for chances? None when nobody has xG."""
+    rows = [r for r in rows if r["npxg"] is not None]
+    if not rows:
+        return None
     by_threat = sorted(rows, key=lambda r: -(r["npxg"] + r["xa"]))
     total = sum(r["npxg"] + r["xa"] for r in rows) or 1.0
     top1, top3 = by_threat[:1], by_threat[:3]
@@ -123,16 +133,17 @@ def team_profile(ls: LeagueSeason, name: str, *, eras: Sequence[dict] = ()) -> d
     cumulative = []
     for m in history:
         cum_pts += m.pts
-        cum_xpts += m.xpts
-        cum_g_xg += m.gf - m.xg
-        cumulative.append({"pts": cum_pts, "xpts": round(cum_xpts, 2), "g_xg": round(cum_g_xg, 2)})
+        cum_xpts += m.xpts if m.has_xg else 0.0
+        cum_g_xg += m.gf - m.xg if m.has_xg else 0.0
+        cumulative.append({"pts": cum_pts, "xpts": round(cum_xpts, 2) if m.has_xg else None, "g_xg": round(cum_g_xg, 2) if m.has_xg else None})
 
     trajectories = rank_trajectories(ls)
     strength = strengths(ls)
+    rated = any(m.has_xg for t in ls.teams.values() for m in t.history)     # without any xG nobody can say who the stronger sides are
     ordered = sorted(strength.values())
     median = ordered[len(ordered) // 2] if ordered else 0.0
-    vs_strong = [m for m in history if m.opponent and strength.get(m.opponent, 0) >= median]
-    vs_weak = [m for m in history if m.opponent and strength.get(m.opponent, 0) < median]
+    vs_strong = [m for m in history if m.opponent and strength.get(m.opponent, 0) >= median] if rated else []
+    vs_weak = [m for m in history if m.opponent and strength.get(m.opponent, 0) < median] if rated else []
     half = len(history) // 2
 
     remaining: list[dict[str, Any]] = []
@@ -146,11 +157,11 @@ def team_profile(ls: LeagueSeason, name: str, *, eras: Sequence[dict] = ()) -> d
                 "date": f.date, "dt": f.dt, "opponent": opponent,
                 "opponent_short": (f.away_short if home else f.home_short),
                 "venue": "h" if home else "a",
-                "opp_strength": round(strength.get(opponent, 0.0), 3),
+                "opp_strength": round(strength.get(opponent, 0.0), 3) if rated else None,
                 "match_id": f.id,
             }
         )
-    played_opps = [strength.get(m.opponent, 0.0) for m in history if m.opponent]
+    played_opps = [strength.get(m.opponent, 0.0) for m in history if m.opponent] if rated else []
     squad = squad_rows(ls, team)
 
     return {
@@ -179,7 +190,7 @@ def team_profile(ls: LeagueSeason, name: str, *, eras: Sequence[dict] = ()) -> d
         },
         "schedule": {
             "played_avg_opp": round(sum(played_opps) / len(played_opps), 3) if played_opps else None,
-            "remaining_avg_opp": round(sum(r["opp_strength"] for r in remaining) / len(remaining), 3) if remaining else None,
+            "remaining_avg_opp": round(sum(r["opp_strength"] for r in remaining) / len(remaining), 3) if remaining and rated else None,
             "remaining": len(remaining),
             "league_avg_opp": 0.0,
         },
@@ -205,13 +216,14 @@ def team_history(ls: LeagueSeason, name: str) -> dict:
     xga_cum: list[float] = []
     xgd_cum: list[float] = []
     xg = xga = 0.0
-    for m in history:
+    seen = [m for m in history if m.has_xg]
+    for m in seen:
         xg += m.xg
         xga += m.xga
         xg_cum.append(round(xg, 3))
         xga_cum.append(round(xga, 3))
         xgd_cum.append(round(xg - xga, 3))
-    xgd_roll = [None if v is None else round(v, 3) for v in rolling([m.xgd for m in history], WINDOW)]
+    xgd_roll = [None if v is None else round(v, 3) for v in rolling([m.xgd for m in seen], WINDOW)]
 
     n_teams = len(ls.teams)
     return {
@@ -226,9 +238,11 @@ def team_history(ls: LeagueSeason, name: str) -> dict:
         "pts": row["pts"],
         "xpts": row["xpts"],
         "gd": sum(m.gf - m.ga for m in history),
-        "xgd": round(xg - xga, 2),
+        "xgd": round(xg - xga, 2) if seen or not history else None,
+        "xg_played": len(seen),
+        "xpts_gap": row["xpts_gap"],
         "points": traj["points"].get(team.name, []),
-        "xpts_cum": traj["xpts"].get(team.name, []),
+        "xpts_cum": traj["xpts"].get(team.name, [])[: len(seen)] if len(seen) != len(history) else traj["xpts"].get(team.name, []),
         "rank": traj["rank"].get(team.name, []),
         "xg_cum": xg_cum,
         "xga_cum": xga_cum,

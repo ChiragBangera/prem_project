@@ -51,6 +51,11 @@ class TeamMatch:
     def xgd(self) -> float:
         return self.xg - self.xga
 
+    @property
+    def has_xg(self) -> bool:
+        """False for a result taken from WhoScored: it has a score and no chance numbers (they are NaN: unknown, not zero)."""
+        return self.xg == self.xg
+
 
 @dataclass(slots=True)
 class Team:
@@ -104,6 +109,9 @@ class PlayerSeason:
     xgbuildup: float
     league: str = ""
     season: int = 0
+    # Set only on a season WhoScored has completed (see app.workbench.fill): the counts Understat's xG numbers go with, when the totals
+    # above cover more matches than Understat has published. None: the same matches, as in every season Understat has in full.
+    window: dict[str, int] | None = None
 
     @property
     def team(self) -> str:
@@ -118,6 +126,11 @@ class LeagueSeason:
     players: list[PlayerSeason]
     fixtures: list[Fixture]
     warnings: list[str] = field(default_factory=list)
+    # --- set by app.workbench.fill, never by Understat's own payload
+    standin: bool = False                       # Understat has nothing for this season: the fixtures are WhoScored's
+    base: LeagueSeason | None = None            # on a completed season: the season as Understat has it (what links and match pages go by)
+    coverage: dict | None = None                # when Understat is not all there is: how many results, how many of them have xG, how many newer ones
+    counted: dict[str, int] = field(default_factory=dict)                    # club -> matches its players' totals rest on
 
     @property
     def played(self) -> list[Fixture]:

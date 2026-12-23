@@ -43,6 +43,8 @@ OUTCOME_COUNTERS = ("prog", "prog_shot", "carry_prog", "carry_prog_shot", "takeo
                     "mv_in", "mv_shot_in", "mv_lost", "mv_broken", "prog_lost", "carry_prog_lost", "takeons_won_lost")
 SHOT_FIELDS = ("n", "goals", "xg", "sot", "blocked", "off", "post", "big", "big_goals", "pens", "pen_goals", "pen_xg", "sp_shots", "sp_xg", "sp_goals",
                "op_shots", "op_xg", "head", "head_xg", "head_goals", "dist", "box", "assisted", "fk", "fk_goals", "fk_xg", "xg_np")
+#: the counts an xG number is set against (minutes for a rate, goals for goals minus xG ...)
+WINDOW = ("games", "minutes", "goals", "npg", "assists", "shots", "key_passes", "yellow", "red")
 LEGACY_TOTALS = ("goals", "npg", "assists", "shots", "yellow", "red", "xg", "npxg", "xa", "xgchain", "xgbuildup", "games", "minutes")
 
 
@@ -52,6 +54,7 @@ class SeasonInput:
 
     ls: LeagueSeason
     shots: dict[int, dict] | None = None      # Understat id -> shot totals; None unless nearly every match page is stored
+    shots_xg: dict[int, dict] | None = None   # the same over the matches that have xG, when some do not (a season completed from WhoScored)
     positions: dict[int, dict] | None = None  # Understat id -> {"pos": {code: minutes}, "starts": n, "subs": n}
     events: dict[int, dict] | None = None     # Understat id -> {"c": counters, "matches": n, "starts": n, "pos": {code: starts}}; None if no event data
 
@@ -66,9 +69,11 @@ class Merged:
     league: str
     seasons: list[int]
     position: str
-    c: dict[str, float] = field(default_factory=dict)       # Understat counters
+    c: dict[str, float] = field(default_factory=dict)       # the season's counts, and Understat's xG numbers
+    w: dict[str, float] | None = None                       # the counts of the matches those xG numbers cover, when that is not all of them
     available: int = 0                                      # minutes his club(s) played while he could have been in the squad
     shots: dict[str, float] | None = field(default_factory=dict)  # None once any of his seasons lacks full match-page coverage
+    shots_w: dict[str, float] | None = None                 # shot totals over the matches ``w`` covers
     starts: int | None = 0
     pos_min: dict[str, float] = field(default_factory=dict)
     ev: dict[str, float] | None = None
@@ -103,7 +108,7 @@ class ScoutDataset:
 
 
 def _team_matches(ls: LeagueSeason) -> dict[str, int]:
-    return {name: len(team.history) for name, team in ls.teams.items()}
+    return ls.counted or {name: len(team.history) for name, team in ls.teams.items()}
 
 
 def merge_players(inputs: Sequence[SeasonInput]) -> list[Merged]:
@@ -115,11 +120,17 @@ def merge_players(inputs: Sequence[SeasonInput]) -> list[Merged]:
         for p in ls.players:
             m = merged.get(p.id)
             if m is None:
-                m = merged[p.id] = Merged(p.id, p.name, list(p.teams), ls.league, [ls.season], p.position, shots=dict.fromkeys(SHOT_FIELDS, 0.0))
+                m = merged[p.id] = Merged(p.id, p.name, list(p.teams), ls.league, [ls.season], p.position, shots=dict.fromkeys(SHOT_FIELDS, 0.0),
+                                          shots_w=dict.fromkeys(SHOT_FIELDS, 0.0))
             else:
                 m.teams, m.league, m.position = list(p.teams), ls.league, p.position
                 if ls.season not in m.seasons:
                     m.seasons.append(ls.season)
+            if p.window is not None and m.w is None:
+                m.w = {key: m.c.get(key, 0) for key in WINDOW}
+            if m.w is not None:
+                for key in WINDOW:
+                    m.w[key] = m.w.get(key, 0) + (getattr(p, key) if p.window is None else p.window[key])
             for key in ("games", "minutes", "goals", "npg", "assists", "shots", "key_passes", "yellow", "red", "xg", "npxg", "xa", "xgchain", "xgbuildup"):
                 m.c[key] = m.c.get(key, 0) + getattr(p, key)
             m.available += 90 * max((matches.get(t, 0) for t in p.teams), default=0)
@@ -129,6 +140,10 @@ def merge_players(inputs: Sequence[SeasonInput]) -> list[Merged]:
                 row = inp.shots.get(p.id) or {}
                 for k in SHOT_FIELDS:
                     m.shots[k] += row.get(k, 0)
+                row = (inp.shots if inp.shots_xg is None else inp.shots_xg).get(p.id) or {}
+                if m.shots_w is not None:
+                    for k in SHOT_FIELDS:
+                        m.shots_w[k] += row.get(k, 0)
             if inp.positions is not None and m.starts is not None:
                 row = inp.positions.get(p.id) or {}
                 m.starts += row.get("starts", 0)
@@ -197,20 +212,25 @@ def raw_frame(merged: Sequence[Merged]) -> Frame:
     n = len(merged)
     frame = Frame(n)
     arr = lambda f: np.array([f(m) for m in merged], dtype=float)  # noqa: E731
-    for key in ("games", "minutes", "goals", "npg", "assists", "shots", "key_passes", "yellow", "red", "xg", "npxg", "xa", "xgchain", "xgbuildup"):
+    for key in WINDOW:
         frame.set(key, arr(lambda m, k=key: m.c.get(k, 0)))
+    # xG is unknown, not zero, for a man all of whose minutes are in matches Understat has not published
+    unseen = np.array([m.w is not None and m.w.get("minutes", 0) <= 0 < m.c.get("minutes", 0) for m in merged], dtype=bool)
+    for key in ("xg", "npxg", "xa", "xgchain", "xgbuildup"):
+        frame.set(key, np.where(unseen, NAN, arr(lambda m, k=key: m.c.get(k, 0))))
     frame.set("available", arr(lambda m: m.available))
     minutes = frame["minutes"]
+    seen = {key: arr(lambda m, k=key: (m.c if m.w is None else m.w).get(k, 0)) for key in WINDOW}   # the counts that go with those xG numbers
     frame.set("npxg_xa", frame["npxg"] + frame["xa"])
-    frame.set("g_xg", frame["goals"] - frame["xg"])
-    frame.set("npg_npxg", frame["npg"] - frame["npxg"])
-    frame.set("a_xa", frame["assists"] - frame["xa"])
+    frame.set("g_xg", seen["goals"] - frame["xg"])
+    frame.set("npg_npxg", seen["npg"] - frame["npxg"])
+    frame.set("a_xa", seen["assists"] - frame["xa"])
     with np.errstate(divide="ignore", invalid="ignore"):
-        shots, xg = frame["shots"], frame["xg"]
+        shots, xg = seen["shots"], frame["xg"]
         p = np.where(shots > 0, xg / shots, 0.0)
         sd = np.sqrt(shots * p * (1 - p))
-        z = np.where((shots > 0) & (xg > 0) & (xg < shots) & (sd > 0), (frame["goals"] - xg) / sd, 0.0)
-    frame.set("g_xg_z", z)
+        z = np.where((shots > 0) & (xg > 0) & (xg < shots) & (sd > 0), (seen["goals"] - xg) / sd, 0.0)
+    frame.set("g_xg_z", np.where(unseen, NAN, z))
     frame.set("starts", arr(lambda m: NAN if m.starts is None else m.starts))
     for k in SHOT_FIELDS:
         frame.set(f"s_{k}", arr(lambda m, k=k: NAN if m.shots is None else m.shots[k]))
@@ -219,6 +239,12 @@ def raw_frame(merged: Sequence[Merged]) -> Frame:
     frame.set("w_matches", arr(lambda m: NAN if m.ev is None else m.ev_matches))
     frame.set("mins_per_app", np.where(frame["games"] > 0, minutes / np.where(frame["games"] > 0, frame["games"], 1), 0.0))
     frame.set("minutes_share", np.clip(np.where(frame["available"] > 0, minutes / np.where(frame["available"] > 0, frame["available"], 1), 0.0), 0.0, 1.0))
+    if any(m.w is not None for m in merged):
+        def shot(m: Merged, k: str) -> float:
+            sums = m.shots if m.w is None else m.shots_w
+            return NAN if m.shots is None or sums is None else sums[k]
+
+        frame.understat = frame.narrowed(**seen, **{f"s_{k}": arr(lambda m, k=k: shot(m, k)) for k in SHOT_FIELDS})
     return frame
 
 
@@ -255,12 +281,14 @@ def build_dataset(
     ev_min = frame["w_min"]
 
     # ---- roles
-    rates = {metric: np.where(minutes > 0, 90.0 * frame[src] / np.where(minutes > 0, minutes, 1), 0.0) for metric, src in
+    seen = frame.understat or frame                       # the profile is read over the matches that have xG
+    known = seen["minutes"]
+    rates = {metric: np.where(known > 0, 90.0 * np.nan_to_num(seen[src]) / np.where(known > 0, known, 1), 0.0) for metric, src in
              (("npxg90", "npxg"), ("shots90", "shots"), ("xa90", "xa"), ("kp90", "key_passes"), ("xgchain90", "xgchain"), ("xgbuildup90", "xgbuildup"))}
     samples = []
     for i, m in enumerate(merged):
         families, _sub = families_of(m.position)
-        if m.c.get("minutes", 0) >= 450 and len(families) == 1:
+        if known[i] >= 450 and len(families) == 1:
             samples.append((families[0], [float(rates[k][i]) for k in ROLE_FEATURES]))
     model = RoleModel.fit(samples)
     group_of: list[tuple[str, str, float]] = []
@@ -307,6 +335,9 @@ def build_dataset(
 
     # ---- pools
     in_pool = minutes >= pool_min
+    # the measures built on Understat's numbers have their own pool while Understat is behind: enough minutes in the matches it has
+    xg_pool_min = pool_min if frame.understat is None or pool_minutes is not None else pool_minutes_for([ls.base or ls for ls in seasons])
+    xg_in_pool = in_pool if frame.understat is None else (known >= max(1, xg_pool_min)) & np.isfinite(frame["xg"])
     ev_top = float(np.nanmax(ev_min)) if ev_present.any() else 0.0
     # like the base pool: a quarter of the most any player has, floor 180. While only a few matches are fetched nobody reaches that floor,
     # so it can never exceed half of what the busiest player has and the pool is never empty.
@@ -323,7 +354,7 @@ def build_dataset(
         applicable = np.array([applies(metric, g) for g in group])
         value = np.where(applicable, value, NAN)   # a goalkeeper has no shot quality and an outfielder has no save percentage: blank, not zero
         values[metric.key] = value
-        pool_mask = ev_in_pool if metric.needs == "events" else in_pool
+        pool_mask = ev_in_pool if metric.needs == "events" else xg_in_pool if metric.on_understat else in_pool
         p_arr, r_arr = np.full(n, NAN), np.full(n, NAN)
         for g in GROUP_ORDER:
             if not applies(metric, g):
@@ -342,7 +373,8 @@ def build_dataset(
         pct[metric.key], rank[metric.key] = p_arr, r_arr
 
     # ---- role scores: the average of a player's own percentiles
-    def score(table: dict[str, tuple[str, ...]], need: float) -> np.ndarray:
+    def score(table: dict[str, tuple[str, ...]], need: float, without_xg: float | None = None) -> np.ndarray:
+        # ``without_xg``: the share of the measures enough for someone Understat has no xG for (his score then rests on what he does, not on xG)
         out = np.full(n, NAN)
         for g, keys in table.items():
             idx = np.where(group == g)[0]
@@ -353,11 +385,14 @@ def build_dataset(
             have = ok.sum(axis=0)
             total = np.where(ok, stack, 0.0).sum(axis=0)
             mean = np.where(have > 0, total / np.where(have > 0, have, 1), NAN)
-            out[idx] = np.where(have >= max(1, math.ceil(need * len(keys))), mean, NAN)
+            enough = np.full(len(idx), max(1, math.ceil(need * len(keys))))
+            if without_xg is not None:
+                enough = np.where(np.isfinite(frame["xg"][idx]), enough, max(1, math.ceil(without_xg * len(keys))))
+            out[idx] = np.where(have >= enough, mean, NAN)
         return out
 
     output = score(PROFILE, 0.6)
-    score_full = np.where(ev_in_pool, score(PROFILE_FULL, 0.6), NAN)   # only for players who have event data: it is the score of all the data
+    score_full = np.where(ev_in_pool, score(PROFILE_FULL, 0.6, 0.5), NAN)   # only for players who have event data: it is the score of all the data
     values["output"], values["score_full"] = output, score_full
 
     group_sizes = {g: int(((group == g) & in_pool).sum()) for g in GROUP_ORDER}
@@ -386,12 +421,12 @@ def build_dataset(
             "minutes": int(m.c.get("minutes", 0)), "games": int(m.c.get("games", 0)), "sample": sample_label(m.c.get("minutes", 0)), "in_pool": bool(in_pool[i]),
             "goals": int(m.c.get("goals", 0)), "npg": int(m.c.get("npg", 0)), "assists": int(m.c.get("assists", 0)), "shots": int(m.c.get("shots", 0)),
             "kp": int(m.c.get("key_passes", 0)), "yellow": int(m.c.get("yellow", 0)), "red": int(m.c.get("red", 0)),
-            "xg": round(m.c.get("xg", 0), 2), "npxg": round(m.c.get("npxg", 0), 2), "xa": round(m.c.get("xa", 0), 2),
-            "xgchain": round(m.c.get("xgchain", 0), 2), "xgbuildup": round(m.c.get("xgbuildup", 0), 2),
+            **{k: round(float(frame[k][i]), 2) if np.isfinite(frame[k][i]) else None for k in ("xg", "npxg", "xa", "xgchain", "xgbuildup")},
+            "xg_minutes": int(known[i]), "xg_goals": int(seen["goals"][i]), "xg_shots": int(seen["shots"][i]),   # what those numbers cover
             **{k: v for k, v in flat.items() if k not in ("goals", "npg", "assists", "shots", "yellow", "red", "xg", "npxg", "xa", "minutes", "games", "age")},
-            "g_xg": round(float(frame["g_xg"][i]), 2), "npg_npxg": round(float(frame["npg_npxg"][i]), 2), "a_xa": round(float(frame["a_xa"][i]), 2),
-            "g_xg_z": round(float(frame["g_xg_z"][i]), 2),
+            **{k: round(float(frame[k][i]), 2) if np.isfinite(frame[k][i]) else None for k in ("g_xg", "npg_npxg", "a_xa", "g_xg_z")},
             "mins_per_app": round(float(frame["mins_per_app"][i])), "minutes_share": round(float(frame["minutes_share"][i]), 3),
+            "pool_of": pools[g],
             "pct": {k: v for k, v in pc.items() if not is_ev(k)}, "rank": {k: v for k, v in rk.items() if not is_ev(k)}, "pool_n": group_sizes.get(g, 0),
             "evpct": {k: v for k, v in pc.items() if is_ev(k)}, "evrank": {k: v for k, v in rk.items() if is_ev(k)},
             "ev_minutes": round(ev_min[i]) if ev_present[i] else 0, "ev_matches": m.ev_matches if ev_present[i] else 0,

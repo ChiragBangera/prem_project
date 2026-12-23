@@ -6,6 +6,7 @@ reorder upstream cannot silently corrupt an answer.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Sequence
 
 from app.data.models import LeagueSeason, Team, TeamMatch
@@ -15,14 +16,18 @@ FORM_LENGTH = 5
 
 
 def rolling(values: Sequence[float], window: int) -> list[float | None]:
-    """Trailing mean; ``None`` until a full window is available."""
+    """Trailing mean; ``None`` until a full window is available, and wherever the window holds an unknown (NaN)."""
     out: list[float | None] = []
     running = 0.0
+    unknown = 0
     for i, v in enumerate(values):
-        running += v
+        unknown += v != v
+        running += 0.0 if v != v else v
         if i >= window:
-            running -= values[i - window]
-        out.append(running / window if i >= window - 1 else None)
+            old = values[i - window]
+            unknown -= old != old
+            running -= 0.0 if old != old else old
+        out.append(running / window if i >= window - 1 and not unknown else None)
     return out
 
 
@@ -52,18 +57,28 @@ def _ppda(matches: Sequence[TeamMatch], own: bool) -> float | None:
 
 
 def summarize(team: Team, matches: Sequence[TeamMatch]) -> dict:
+    """What a set of a team's matches adds up to. The chance numbers are summed over the matches that have them (``xg_played``: a result taken
+    from WhoScored has a score and nothing else), and every comparison with them uses those matches' own points and goals."""
     n = len(matches)
     w = sum(1 for m in matches if m.result == "w")
     d = sum(1 for m in matches if m.result == "d")
     gf, ga = sum(m.gf for m in matches), sum(m.ga for m in matches)
     pts = sum(m.pts for m in matches)
-    xg, xga = sum(m.xg for m in matches), sum(m.xga for m in matches)
-    xpts = sum(m.xpts for m in matches)
-    npxg, npxga = sum(m.npxg for m in matches), sum(m.npxga for m in matches)
-    deep, deep_a = sum(m.deep for m in matches), sum(m.deep_allowed for m in matches)
+    seen = [m for m in matches if m.has_xg]
+    nx = len(seen)
+    xg, xga = sum(m.xg for m in seen), sum(m.xga for m in seen)
+    xpts = sum(m.xpts for m in seen)
+    npxg, npxga = sum(m.npxg for m in seen), sum(m.npxga for m in seen)
+    deep, deep_a = sum(m.deep for m in seen), sum(m.deep_allowed for m in seen)
+    if n and not nx:    # nothing with chance numbers: unknown, not zero
+        xg = xga = xpts = npxg = npxga = deep = deep_a = math.nan
+    x_pts, x_gf, x_ga = sum(m.pts for m in seen), sum(m.gf for m in seen), sum(m.ga for m in seen)
 
     def pg(x: float) -> float:
         return x / n if n else 0.0
+
+    def pgx(x: float) -> float:
+        return x / nx if nx else (math.nan if n else 0.0)
 
     return {
         "team": team.name,
@@ -72,12 +87,13 @@ def summarize(team: Team, matches: Sequence[TeamMatch]) -> dict:
         "w": w, "d": d, "l": n - w - d,
         "gf": gf, "ga": ga, "gd": gf - ga, "pts": pts,
         "xg": xg, "xga": xga, "xgd": xg - xga, "npxg": npxg, "npxga": npxga, "npxgd": npxg - npxga,
-        "xpts": xpts, "xpts_gap": pts - xpts, "g_xg": gf - xg, "xga_ga": xga - ga,
+        "xpts": xpts, "xpts_gap": x_pts - xpts, "g_xg": x_gf - xg, "xga_ga": xga - x_ga,
+        "xg_played": nx, "xg_pts": x_pts, "xg_gf": x_gf, "xg_ga": x_ga,
         "deep": deep, "deep_allowed": deep_a,
-        "ppda": _ppda(matches, True), "oppda": _ppda(matches, False),
-        "pts_pg": pg(pts), "xpts_pg": pg(xpts), "gf_pg": pg(gf), "ga_pg": pg(ga),
-        "xg_pg": pg(xg), "xga_pg": pg(xga), "xgd_pg": pg(xg - xga), "npxg_pg": pg(npxg), "npxga_pg": pg(npxga),
-        "deep_pg": pg(deep), "deep_allowed_pg": pg(deep_a),
+        "ppda": _ppda(seen, True), "oppda": _ppda(seen, False),
+        "pts_pg": pg(pts), "xpts_pg": pgx(xpts), "gf_pg": pg(gf), "ga_pg": pg(ga),
+        "xg_pg": pgx(xg), "xga_pg": pgx(xga), "xgd_pg": pgx(xg - xga), "npxg_pg": pgx(npxg), "npxga_pg": pgx(npxga),
+        "deep_pg": pgx(deep), "deep_allowed_pg": pgx(deep_a),
         "form": [m.result for m in matches[-FORM_LENGTH:]],
     }
 
@@ -99,25 +115,35 @@ def compute_table(
         matches = select_matches(team, venue=venue, last_n=last_n, date_from=date_from, date_to=date_to)
         if matches or (venue == "all" and not team.history):
             row = summarize(team, matches)
-            row["trend_xgd"] = [round(v, 3) for v in rolling([m.xgd for m in team.history], 5) if v is not None]
+            row["trend_xgd"] = [round(v, 3) for v in rolling([m.xgd for m in team.history if m.has_xg], 5) if v is not None]
             rows.append(row)
     rows.sort(key=_sort_key)
     for i, row in enumerate(rows, start=1):
         row["rank"] = i
-    by_xpts = sorted(rows, key=lambda r: (-r["xpts"], -r["xgd"], r["team"]))
-    by_xgd = sorted(rows, key=lambda r: (-r["xgd_pg"], r["team"]))
+    known = [r for r in rows if not math.isnan(r["xpts"])]
+    by_xpts = sorted(known, key=lambda r: (-r["xpts"], -r["xgd"], r["team"]))
+    by_xgd = sorted(known, key=lambda r: (-r["xgd_pg"], r["team"]))
     for i, row in enumerate(by_xpts, start=1):
         row["rank_xpts"] = i
     for i, row in enumerate(by_xgd, start=1):
         row["rank_xgd"] = i
+    if any(r["xg_played"] != r["played"] for r in rows):
+        # the expected table covers fewer matches than the real one: a place in one is only comparable with a place in the other over the same matches
+        same = sorted(known, key=lambda r: (-r["xg_pts"], -(r["xg_gf"] - r["xg_ga"]), -r["xg_gf"], r["team"]))
+        for i, row in enumerate(same, start=1):
+            row["rank_seen"] = i
     for row in rows:
-        row["rank_gap"] = row["rank"] - row["rank_xpts"]  # >0: table flatters them less than xPTS would
+        row.setdefault("rank_xpts", None)
+        row.setdefault("rank_xgd", None)
+        place = row.setdefault("rank_seen", row["rank"] if row["rank_xpts"] is not None else None)
+        row["rank_gap"] = None if place is None or row["rank_xpts"] is None else place - row["rank_xpts"]  # >0: table flatters them less than xPTS would
     return rows
 
 
 def league_context(ls: LeagueSeason, today: str | None = None) -> dict:
     played = ls.played
     n = len(played)
+    rated = [f for f in played if f.hxg is not None]
     next_dates = sorted(f.dt for f in ls.upcoming)
     rounds = max((len(t.history) for t in ls.teams.values()), default=0)
     total_rounds = 2 * (len(ls.teams) - 1) if len(ls.teams) > 1 else 0
@@ -131,11 +157,11 @@ def league_context(ls: LeagueSeason, today: str | None = None) -> dict:
         "as_of": max((f.date for f in played), default=None),
         "next_kickoff": next_dates[0] if next_dates else None,
         "goals_pg": safe_div(sum((f.hg or 0) + (f.ag or 0) for f in played), n),
-        "xg_pg": safe_div(sum((f.hxg or 0) + (f.axg or 0) for f in played), n),
+        "xg_pg": safe_div(sum((f.hxg or 0) + (f.axg or 0) for f in played), len(rated)),
         "home_win": safe_div(sum(1 for f in played if (f.hg or 0) > (f.ag or 0)), n),
         "draw": safe_div(sum(1 for f in played if (f.hg or 0) == (f.ag or 0)), n),
         "away_win": safe_div(sum(1 for f in played if (f.hg or 0) < (f.ag or 0)), n),
-        "home_xg_edge": safe_div(sum((f.hxg or 0) - (f.axg or 0) for f in played), n),
+        "home_xg_edge": safe_div(sum((f.hxg or 0) - (f.axg or 0) for f in played), len(rated)),
         "complete": bool(ls.fixtures) and not ls.upcoming,
     }
 
@@ -161,7 +187,7 @@ def rank_trajectories(ls: LeagueSeason) -> dict:
             pts += m.pts
             gf += m.gf
             ga += m.ga
-            xpts += m.xpts
+            xpts += m.xpts if m.has_xg else 0.0
             series.append((pts, gf - ga, gf, xpts))
         cumulative[team.name] = series
 
@@ -186,8 +212,8 @@ def strengths(ls: LeagueSeason) -> dict[str, float]:
     """Season-to-date npxG difference per game for every team (a simple, robust strength)."""
     out = {}
     for team in ls.teams.values():
-        n = len(team.history)
-        out[team.name] = sum(m.npxg - m.npxga for m in team.history) / n if n else 0.0
+        seen = [m for m in team.history if m.has_xg]
+        out[team.name] = sum(m.npxg - m.npxga for m in seen) / len(seen) if seen else 0.0
     return out
 
 
@@ -211,8 +237,8 @@ def team_percentiles(rows: Sequence[dict], team: str) -> list[dict]:
         return []
     out = []
     for key, label, lower_is_better in TEAM_PROFILE_METRICS:
-        values = [r[key] for r in rows if r.get(key) is not None]
-        if me.get(key) is None or not values:
+        values = [r[key] for r in rows if r.get(key) is not None and r[key] == r[key]]
+        if me.get(key) is None or me[key] != me[key] or not values:
             continue
         pct = percentile_rank(me[key], values)
         out.append(
