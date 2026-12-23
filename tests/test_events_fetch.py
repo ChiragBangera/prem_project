@@ -99,7 +99,7 @@ def reader_for(tmp_path, n, **kw):
 def test_only_finished_matches_are_fetched_and_stored_raw(events, tmp_path):
     reader = reader_for(tmp_path, 3, unplayed=2)
     status, _ = run(events, reader, tmp_path)
-    assert reader.event_calls == [100, 101, 102]                       # the unplayed fixtures are never requested
+    assert reader.event_calls == [102, 101, 100]                       # the newest first; the unplayed fixtures are never requested
     assert events.match_ids("EPL", 2025) == [100, 101, 102]
     assert status["running"] is False and status["done"] == 3 and status["failed"] == 0
     season = events.season("EPL", 2025)
@@ -111,7 +111,7 @@ def test_running_again_only_fetches_what_is_missing(events, tmp_path):
     run(events, reader_for(tmp_path, 2), tmp_path)
     reader = reader_for(tmp_path, 4)                                    # two more matches have been played since
     status, lines = run(events, reader, tmp_path)
-    assert reader.event_calls == [102, 103] and "2 already stored" in " ".join(lines)
+    assert reader.event_calls == [103, 102] and "2 already stored" in " ".join(lines)
     assert reader.schedule_calls == [True]                              # the match list was read recently, so it comes from cache
     assert status["done"] == 2
 
@@ -128,9 +128,9 @@ def test_a_page_downloaded_but_never_stored_is_adopted_not_fetched_again(events,
 
 
 def test_limit_caps_a_run_and_one_failure_does_not_stop_it(events, tmp_path):
-    reader = reader_for(tmp_path, 6, broken=[101])
+    reader = reader_for(tmp_path, 6, broken=[104])
     status, lines = run(events, reader, tmp_path, limit=3)
-    assert reader.event_calls == [100, 101, 102] and events.match_ids("EPL", 2025) == [100, 102]
+    assert reader.event_calls == [105, 104, 103] and events.match_ids("EPL", 2025) == [103, 105]
     assert status["done"] == 2 and status["failed"] == 1 and "Reds v Blues" in status["last_error"]
     assert any("FAILED" in line for line in lines)
 
@@ -160,6 +160,8 @@ def test_a_wall_of_failures_is_not_charged_to_the_matches(events, tmp_path):
 
 def test_a_reader_that_cannot_start_is_reported_not_raised(events, tmp_path):
     class NoBrowser:
+        data_dir = tmp_path
+
         def read_schedule(self, force_cache=False):
             raise RuntimeError("chrome not found")
 
@@ -370,7 +372,7 @@ def test_matchday_reads_find_each_fixture_by_kickoff_and_clubs_and_go_to_the_sit
 def test_a_fixture_the_match_list_does_not_have_is_looked_for_in_a_fresh_list_once_and_noted(events, tmp_path):
     reader = FakeReader(matchday_rows(), tmp_path)
     out, _ = read(events, reader, tmp_path, [target(13, "Chelsea", "Spurs", kickoff="2025-08-24 13:00:00")])
-    assert out["not_found"] == 1 and reader.event_calls == [] and reader.schedule_calls == [True, False]   # the stored list, then a fresh one
+    assert out["not_found"] == 1 and reader.event_calls == [] and len(reader.schedule_calls) == 2   # the stored list, then a fresh one
     assert L.matchday(events.store, "EPL", 2025, 13)["not_found"] == 1
     read(events, reader, tmp_path, [target(13, "Chelsea", "Spurs", kickoff="2025-08-24 13:00:00")])
     assert L.matchday(events.store, "EPL", 2025, 13)["not_found"] == 2

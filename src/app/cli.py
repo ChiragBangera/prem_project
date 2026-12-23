@@ -229,7 +229,7 @@ def cmd_events_sync(args: argparse.Namespace) -> int:
     _apply_env(args)
     from app.data.store import Store
     from app.events import ledger
-    from app.events.fetch import FetchUnavailable, read_targets, sync_season
+    from app.events.fetch import FetchUnavailable, read_results, read_targets, sync_season
     from app.events.store import EventStore
     from app.sync.autosync import PREFS_KEY
     from app.sync.budget import Budget
@@ -263,8 +263,14 @@ def cmd_events_sync(args: argparse.Namespace) -> int:
                                   pause=args.pause, stop=lambda: ledger.stop_reason(store, run_started), on_fetched=read_one)
             print(f"{args.league} {seasons[0]}: {result['final']} at full time, {result['live']} still in play, {result['not_found']} not found, {result['failed']} failed.")
             return 0
+        if args.list_only:
+            for season in seasons:
+                print(f"\n{args.league} {season}: reading the fixtures and results from WhoScored")
+                rows = read_results(events, args.league, season, data_dir=settings.data_dir, browser=args.browser, headless=not args.visible)
+                print(f"{args.league} {season}: {len(rows)} fixtures, {sum(r['done'] for r in rows)} of them played.")
+            return 0
         for season in seasons:
-            print(f"\n{args.league} {season}: fetching event data from WhoScored (a match takes about 15 seconds; Ctrl+C is safe, run it again to carry on)")
+            print(f"\n{args.league} {season}: fetching event data from WhoScored (about 25 seconds a match, the pause between two pages included; Ctrl+C is safe, run it again to carry on)")
             status = sync_season(events, args.league, season, data_dir=settings.data_dir, browser=args.browser, headless=not args.visible, limit=args.limit, pause=args.pause,
                                  only=only, stop=lambda: ledger.stop_reason(store, run_started),
                                  allowance=(lambda: budget.left("whoscored")) if budget else None, on_fetched=spent)
@@ -277,7 +283,7 @@ def cmd_events_sync(args: argparse.Namespace) -> int:
     return 0
 
 
-EVENT_KINDS = ("events", "ws_raw", "ws_silver", "ws_gold")  # "events" is the first version's summed rows; the rest are the layers that replaced it
+EVENT_KINDS = ("events", "ws_list", "ws_raw", "ws_silver", "ws_gold")  # "events" is the first version's summed rows; the rest are the layers that replaced it
 
 
 def cmd_events_import(args: argparse.Namespace) -> int:
@@ -442,6 +448,7 @@ def build_parser() -> argparse.ArgumentParser:
     esync.add_argument("--pause", type=float, default=10.0, help="wait this to twice this many seconds between matches (default 10)")
     esync.add_argument("--game", help="only these WhoScored match ids, comma-separated (to try a failed match again)")
     esync.add_argument("--budget", action="store_true", help="stop at today's limit for WhoScored, as the background updater does")
+    esync.add_argument("--list-only", action="store_true", help="only the season's fixtures, kickoffs and results (a few pages), no matches")
     esync.add_argument("--targets", help=argparse.SUPPRESS)   # the updater's matchday reads, as JSON: [{"fixture", "kickoff", "home", "away", "moment"}]
     esync.add_argument("--browser", help="path to Chrome, Chromium or Brave (found automatically if omitted; Edge does not work)")
     esync.add_argument("--visible", action="store_true", help="show the browser window; can help if the site blocks the hidden one")
