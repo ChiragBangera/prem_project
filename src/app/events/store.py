@@ -24,6 +24,7 @@ from collections.abc import Callable
 from app.data.store import Store
 
 from . import counters as C
+from . import matchlist as ML
 from . import raw as R
 from . import silver as SV
 
@@ -43,6 +44,7 @@ class EventStore:
         self.raw = R.RawStore(store)
         self._agg: dict[tuple[str, int], tuple[tuple, dict]] = {}
         self._gold_cache: dict[str, dict] = {}
+        self._lists: dict[tuple[str, int], dict] = {}
         self._locks: dict[tuple[str, int], threading.Lock] = defaultdict(threading.Lock)
 
     # ------------------------------------------------------------------ writing a match
@@ -184,7 +186,25 @@ class EventStore:
         (``links:override:``, see :mod:`app.workbench.links`): results built on it use it to know they are stale."""
         count, newest = self.raw.stamp(league, season)
         manual = self.store.kv_get(f"links:override:{league}:{season}")
-        return (count, newest, SV.SILVER_VERSION, C.GOLD_VERSION, json.dumps(manual, sort_keys=True) if manual else "")
+        return (count, newest, SV.SILVER_VERSION, C.GOLD_VERSION, json.dumps(manual, sort_keys=True) if manual else "", ML.stamp(self.store, league, season))
+
+    # ------------------------------------------------------------------ the match list (fixtures, kickoffs and scores)
+
+    def match_list(self, league: str, season: int) -> dict | None:
+        """WhoScored's match list of the season, ``{"rows", "at"}`` (see :mod:`app.events.matchlist`), or None when it was never read."""
+        stamp = ML.stamp(self.store, league, season)
+        if not stamp:
+            return None
+        hit = self._lists.get((league, season))
+        if hit is None or hit["at"] != stamp:
+            found = ML.get(self.store, league, season)
+            if found is None:
+                return None
+            hit = self._lists[(league, season)] = found
+        return hit
+
+    def put_list(self, league: str, season: int, rows: list[dict], *, fetched_at: float | None = None) -> bool:
+        return ML.put(self.store, league, season, rows, fetched_at=fetched_at)
 
     # ------------------------------------------------------------------ what a season adds up to
 

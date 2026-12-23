@@ -1,6 +1,6 @@
 """Fetching WhoScored event data through ``soccerdata``. The only part of the app that needs a browser.
 
-It is slow on purpose (a match takes ~15 seconds plus a pause), resumable (matches already stored are skipped, so
+It is slow on purpose (a match takes about 25 seconds, the pause included), resumable (matches already stored are skipped, so
 stopping and starting again just carries on), and stops by itself when the site starts refusing requests. Nothing
 here is imported unless you run ``prem events sync``, and the optional dependency is imported only then.
 
@@ -26,6 +26,7 @@ from collections.abc import Callable
 from app.data.people import plays_for
 
 from . import ledger as L
+from . import matchlist as ML
 from . import nativedriver
 from . import raw as R
 from .store import EventStore
@@ -48,7 +49,10 @@ WINDOWS_BROWSERS = (
 )
 WINDOWS_ROOTS = ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")
 WINDOWS_COMMANDS = ("chrome", "brave", "chromium")
-SCHEDULE_REFRESH = 6 * 3600.0  # the season's match list is re-read at most this often when resuming
+SCHEDULE_REFRESH = 6 * 3600.0  # the season's match list is read again when it is older than this, or a match has ended since it was read
+MATCH_OVER = 2.25 * 3600.0     # kickoff to the moment the list shows a match as finished, about
+MONTH_KEPT = 7 * 86400.0       # a month still to come, further off than MONTH_AHEAD, is read again at most this often
+MONTH_AHEAD = 45 * 86400.0
 
 
 class FetchUnavailable(Exception):
@@ -164,13 +168,52 @@ def drop_bad_lists(reader, league: str, season: int) -> int:
     return len(bad)
 
 
-def read_list(reader, league: str, season: int, *, cached: bool, log: Callable[[str], None] = print) -> list[dict]:
-    """The season's match list as rows. ``cached`` reads soccerdata's stored copy (downloading only what is missing); otherwise the
-    whole list is downloaded again. A stored file that is not a match list is thrown away and read once more before giving up."""
-    if cached:
-        drop_bad_lists(reader, league, season)
+def _month_files(reader, league: str, season: int) -> list[Path]:
+    folder = Path(reader.data_dir) / "matches"
+    if league not in LEAGUE_CODES or not folder.is_dir():
+        return []
+    return list(folder.glob(f"{glob.escape(LEAGUE_CODES[league])}_{R.season_code(season)}_*.json"))
+
+
+def drop_changed_months(reader, league: str, season: int, *, now: float) -> int:
+    """Delete the stored months of the match list that can have changed since they were read, so that the next read downloads those and only
+    those. Returns how many. A month whose matches are all finished never changes (reading a season's list again used to download all eleven
+    months of it, every six hours); one that is far off is looked at again once a week, for fixtures moved into it."""
+    dropped = 0
+    for path in _month_files(reader, league, season):
+        rows = ML.from_month(path)
+        ahead = [k for r in rows if not r["done"] and (k := _when(r["dt"])) is not None]
+        if rows and not ahead:
+            continue
+        if ahead and min(ahead) > now + MONTH_AHEAD and now - path.stat().st_mtime < MONTH_KEPT:
+            continue
+        path.unlink(missing_ok=True)
+        dropped += 1
+    return dropped
+
+
+def list_is_fresh(listed: dict | None, now: float) -> bool:
+    """Whether the stored match list still says how things stand: read lately, and no match has ended since."""
+    if listed is None or now - listed["at"] >= SCHEDULE_REFRESH:
+        return False
+    return not any(not r["done"] and (k := _when(r["dt"])) is not None and listed["at"] < k + MATCH_OVER <= now for r in listed["rows"])
+
+
+def _keep_list(events: EventStore, reader, league: str, season: int, rows: list[dict]) -> None:
+    """Put the list just read into the app's store, dated by the newest of the files it came from: a list read back from disk is as old as it is."""
+    at = max((p.stat().st_mtime for p in _month_files(reader, league, season)), default=time.time())
+    if at > ML.stamp(events.store, league, season):
+        events.put_list(league, season, ML.from_schedule(rows), fetched_at=at)
+
+
+def read_list(reader, league: str, season: int, *, cached: bool, log: Callable[[str], None] = print, now: float | None = None) -> list[dict]:
+    """The season's match list as rows. ``cached`` reads soccerdata's stored copy (downloading only what is missing); otherwise every month
+    that can have changed is downloaded again. A stored file that is not a match list is thrown away and read once more before giving up."""
+    drop_bad_lists(reader, league, season)
+    if not cached:
+        drop_changed_months(reader, league, season, now=time.time() if now is None else now)
     try:
-        return _records(reader.read_schedule(force_cache=True) if cached else reader.read_schedule())
+        return _records(reader.read_schedule(force_cache=True))
     except (ValueError, TypeError, KeyError) as first:     # what soccerdata raises on a page that is not the list
         dropped = drop_bad_lists(reader, league, season)
         if not dropped:
@@ -227,11 +270,15 @@ KICKOFF_SLACK = 3 * 3600.0   # the two sources may disagree on a kickoff by this
 def _find(rows: list[dict], target: dict) -> dict | None:
     """The WhoScored match that is this Understat fixture: kicked off at about the same time, with the same clubs (by name, or the only match
     at that time). None when it cannot be told for sure."""
+    if target.get("game"):                 # the stored match list has already said which match it is
+        known = next((r for r in rows if int(r["game_id"]) == int(target["game"])), None)
+        if known is not None:
+            return known
     kickoff = _when(target["kickoff"])
     if kickoff is None:
         return None
     near = [r for r in rows if (k := _when(r.get("date"))) is not None and abs(k - kickoff) <= KICKOFF_SLACK]
-    named = [r for r in near if plays_for([str(r.get("home_team"))], [target["home"]]) and plays_for([str(r.get("away_team"))], [target["away"]])]
+    named = [r for r in near if plays_for([ML.club(str(r.get("home_team")))], [target["home"]]) and plays_for([ML.club(str(r.get("away_team")))], [target["away"]])]
     if len(named) == 1:
         return named[0]
     return near[0] if not named and len(near) == 1 else None
@@ -251,11 +298,12 @@ def read_targets(
     out = {"read": 0, "final": 0, "live": 0, "not_found": 0, "failed": 0}
     reader = reader or make_reader(league, season, data_dir=data_dir, browser=browser, headless=headless)
     rows = read_list(reader, league, season, cached=True, log=log)
+    _keep_list(events, reader, league, season, rows)
     found = {t["fixture"]: _find(rows, t) for t in targets}
     if any(row is None for row in found.values()):   # a fixture moved since the match list was read: read the list again, once
-        log("A match is not in the stored match list; reading the list again (this takes a few minutes)...")
+        log("A match is not in the stored match list; reading the list again...")
         rows = read_list(reader, league, season, cached=False, log=log)
-        events.set_status(league, season, schedule_at=time.time())
+        _keep_list(events, reader, league, season, rows)
         found = {t["fixture"]: _find(rows, t) for t in targets}
     for i, target in enumerate(targets, start=1):
         label = f"{target['home']} v {target['away']}"
@@ -298,6 +346,14 @@ def read_targets(
     return out
 
 
+def read_results(events: EventStore, league: str, season: int, *, data_dir: Path, browser: str | None = None, headless: bool = True, reader=None,
+                 log: Callable[[str], None] = print) -> list[dict]:
+    """Read a season's match list and nothing else: its fixtures, kickoffs and results (a few pages). Returns the rows stored."""
+    reader = reader or make_reader(league, season, data_dir=data_dir, browser=browser, headless=headless)
+    _keep_list(events, reader, league, season, read_list(reader, league, season, cached=False, log=log))
+    return (events.match_list(league, season) or {"rows": []})["rows"]
+
+
 def _page_path(reader, row: dict) -> Path:
     """Where soccerdata keeps the page it just read for a match."""
     return Path(reader.data_dir) / "events" / f"{row['league']}_{row['season']}" / f"{int(row['game_id'])}.json"
@@ -320,7 +376,6 @@ def sync_season(
     the run to those matches (a person asked for them). ``stop`` is asked before every match and ends the run when it gives a reason
     (paused, stopped); ``allowance`` says how many more matches today's budget allows, and ``on_fetched`` is told of each one read from the site.
     """
-    previous = events.status(league, season) or {}
     events.set_status(league, season, running=True, started=time.time(), done=0, failed=0, last_error=None, stalled=False, stopped=None)
     done = failed = consecutive = 0
     streak: list[int] = []   # the matches of the current run of failures
@@ -331,10 +386,11 @@ def sync_season(
             for gid in events.match_ids(league, season):
                 events.derive(league, season, gid)
         reader = reader or make_reader(league, season, data_dir=data_dir, browser=browser, headless=headless)
-        fresh = time.time() - previous.get("schedule_at", 0.0) < SCHEDULE_REFRESH
-        log(f"Reading the {league} {season} match list ({'from cache' if fresh else 'this takes a few minutes'})...")
-        schedule = _finished(read_list(reader, league, season, cached=fresh, log=log))
-        events.set_status(league, season, schedule_at=time.time())
+        fresh = list_is_fresh(events.match_list(league, season), clock())
+        log(f"Reading the {league} {season} match list ({'from cache' if fresh else 'a few pages'})...")
+        rows = read_list(reader, league, season, cached=fresh, log=log, now=clock())
+        _keep_list(events, reader, league, season, rows)
+        schedule = _finished(rows)
         missing = [r for r in schedule if not events.has_match(league, season, int(r["game_id"]))]
         stored = len(schedule) - len(missing)
         book = L.failures(events.store, league, season)
@@ -345,6 +401,7 @@ def sync_season(
         else:
             todo = [r for r in missing if L.due(book.get(int(r["game_id"])), now)]
             waiting = len(missing) - len(todo)
+            todo.sort(key=lambda r: str(r.get("date") or ""), reverse=True)    # the newest first: they are what people open, and form and results rest on them
         if limit is not None:
             todo = todo[:limit]
         events.set_status(league, season, total=len(todo), finished_matches=len(schedule))
