@@ -164,3 +164,13 @@ def test_a_real_windows_registry_tells_where_chrome_is():
     registered = fetch._app_path("chrome.exe")
     assert registered and Path(registered).is_file(), "no App Paths entry for chrome.exe on this Windows"
     assert fetch._app_path("no-such-program.exe") is None
+
+
+def test_a_python_too_new_for_the_event_package_is_said_not_left_to_a_pip_error(monkeypatch):
+    """pip finds no version of soccerdata for Python 3.15, so "install it" alone sends the user round in circles."""
+    monkeypatch.setattr(autosync.importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(autosync, "TOO_NEW_FOR_PIP", False)
+    assert "3.14" not in autosync.AutoSync.events_capability()["hint"]
+    monkeypatch.setattr(autosync, "TOO_NEW_FOR_PIP", True)
+    capability = autosync.AutoSync.events_capability()
+    assert capability["available"] is False and "Python 3.11 to 3.14" in capability["hint"] and "uv sync --extra events" in capability["hint"]

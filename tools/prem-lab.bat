@@ -48,14 +48,14 @@ if /i "%~1"=="--demo" set "WANT_EVENTS="
 if exist ".venv\Lib\site-packages\soccerdata" set "WANT_EVENTS="
 if defined WANT_EVENTS call :events_packages
 
-rem what to run: the project's own environment first (made by "uv sync" or "py -m venv .venv"), then uv, then a prem on the PATH
+rem what to run: the project's own environment first (made by "uv sync" or "py -3.14 -m venv .venv"), then uv, then a prem on the PATH
 set "PREM="
 if exist ".venv\Scripts\prem.exe" set "PREM=.venv\Scripts\prem.exe"
 if not defined PREM where uv >NUL 2>&1 && set "PREM=uv run prem"
 if not defined PREM where prem >NUL 2>&1 && set "PREM=prem"
 if not defined PREM (
   echo Prem Lab is not installed yet. In this folder, run:  uv sync --extra events
-  echo ^(or, without uv:  py -m venv .venv  and then  .venv\Scripts\pip install -e ".[events]"^)
+  echo ^(or, without uv:  py -3.14 -m venv .venv  and then  .venv\Scripts\pip install -e ".[events]"^)
   pause
   exit /b 1
 )
@@ -75,8 +75,20 @@ set "GET="
 if exist ".venv\Scripts\pip.exe" set "GET=pip"
 if not defined GET where uv >NUL 2>&1 && set "GET=uv"
 if not defined GET exit /b 0
+rem pip has no version of them for Python 3.15 or newer (uv installs them there all the same): say what to do instead of failing at every start
+set "TOO_NEW="
+if "%GET%"=="pip" .venv\Scripts\python.exe -c "import sys; sys.exit(sys.version_info < (3, 15))" && set "TOO_NEW=1"
+if defined TOO_NEW (
+  echo WhoScored is not available: with pip, the packages that read it need Python 3.11 to 3.14, and this copy runs on a newer one.
+  echo Prem Lab starts without it. To get it, install Python 3.14 from python.org, delete the .venv folder in this folder
+  echo ^(your data is not in it^), and run these two commands here:
+  echo   py -3.14 -m venv .venv
+  echo   .venv\Scripts\pip install -e ".[events]"
+  echo.
+  exit /b 0
+)
 echo Getting the packages that read WhoScored ^(once, about a minute^) ...
 if "%GET%"=="uv" (uv sync --inexact --extra events --quiet) else (.venv\Scripts\pip.exe install --quiet -e ".[events]")
-if errorlevel 1 echo That did not work, so WhoScored is not available for now. To try again, in this folder:  uv sync --extra events
+if errorlevel 1 echo That did not work, so WhoScored is not available for now. The next start tries again.
 echo.
 exit /b 0

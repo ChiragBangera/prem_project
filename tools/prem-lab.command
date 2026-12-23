@@ -136,10 +136,16 @@ events_packages() {
   [[ -z "$(echo .venv/lib/python*/site-packages/soccerdata(N))" ]] || return 0
   if command -v uv >/dev/null 2>&1; then
     echo "Getting the packages that read WhoScored (once, about a minute) ..."
-    uv sync --inexact --extra events --quiet || echo "That did not work, so WhoScored is not available for now. To try again: uv sync --extra events in $PROJECT."
+    uv sync --inexact --extra events --quiet || echo "That did not work, so WhoScored is not available for now. The next start tries again."
+  elif [[ -x .venv/bin/pip ]] && .venv/bin/python -c 'import sys; sys.exit(sys.version_info < (3, 15))'; then
+    # pip has no version of them for Python 3.15 or newer (uv installs them there all the same): say what to do instead of failing at every start
+    echo "WhoScored is not available: with pip, the packages that read it need Python 3.11 to 3.14, and this copy runs on a newer one."
+    echo "Prem Lab starts without it. To get it, install Python 3.14, delete the .venv folder in $PROJECT (your data is not in it), and run there:"
+    echo "  python3.14 -m venv .venv"
+    echo "  .venv/bin/pip install -e \".[events]\""
   elif [[ -x .venv/bin/pip ]]; then
     echo "Getting the packages that read WhoScored (once, about a minute) ..."
-    .venv/bin/pip install --quiet -e ".[events]" || echo "That did not work, so WhoScored is not available for now. To try again: .venv/bin/pip install -e \".[events]\" in $PROJECT."
+    .venv/bin/pip install --quiet -e ".[events]" || echo "That did not work, so WhoScored is not available for now. The next start tries again."
   fi
   echo
 }
@@ -151,7 +157,7 @@ elif [[ -x .venv/bin/prem ]]; then PREM=(.venv/bin/prem)
 elif command -v prem >/dev/null 2>&1; then PREM=(prem)
 else
   echo "Prem Lab is not installed yet. In $PROJECT, run:  uv sync --extra events"
-  echo "(or, without uv:  python3 -m venv .venv  and then  .venv/bin/pip install -e \".[events]\")"
+  echo "(or, without uv, with Python 3.11 to 3.14:  python3 -m venv .venv  and then  .venv/bin/pip install -e \".[events]\")"
   pause
   exit 1
 fi
