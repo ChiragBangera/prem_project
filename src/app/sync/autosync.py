@@ -78,6 +78,7 @@ FT_GIVE_UP = 4 * 3600.0        # full-time reads stop this long after kickoff; a
 NOT_FOUND_TRIES = 3            # a fixture WhoScored's match list does not have is looked for this many times
 CLEARANCE = 15 * 60.0          # catching up does not start a run when a matchday read is due within this (a run takes about ten minutes)
 FOLLOWED_KEY = "autosync:followed"   # live matches someone opened: {"LEAGUE:SEASON:FIXTURE": followed until}
+TOO_NEW_FOR_PIP = sys.version_info >= (3, 15)   # soccerdata declares Python below 3.15: pip finds no version of it there (uv installs it all the same)
 RUNNING_BATCH = 5              # matches of running data read per run (Sofascore agreed to about 20 a week: small runs, spread out)
 RUNNING_REST = 8 * 3600.0      # after a run that read something, the next is not sooner than this
 RUNNING_IDLE = 24 * 3600.0     # after a run that found nothing new, the next is not sooner than this
@@ -217,7 +218,10 @@ class AutoSync:
     def events_capability() -> dict:
         """Whether the optional event-data dependencies and a browser are present, and if not, what to do."""
         if importlib.util.find_spec("soccerdata") is None:
-            return {"available": False, "reason": "The optional event-data package is not installed.", "hint": "Install it with `uv sync --extra events` in the Prem Lab folder, then start Prem Lab again."}
+            hint = "Install it with `uv sync --extra events` in the Prem Lab folder, then start Prem Lab again."
+            if TOO_NEW_FOR_PIP:
+                hint += " Without uv it needs Python 3.11 to 3.14, and this copy runs on a newer one: the README says how to install Prem Lab with pip."
+            return {"available": False, "reason": "The optional event-data package is not installed.", "hint": hint}
         browser = find_browser()
         if browser is None:
             return {"available": False, "reason": "No Chrome, Chromium or Brave was found.", "hint": "Install Google Chrome or Brave and it is found automatically (Microsoft Edge does not work for this), or set PREM_BROWSER to the path of one that is installed somewhere unusual."}

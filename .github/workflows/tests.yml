@@ -48,7 +48,7 @@ jobs:
       - name: Install the way the README says, with pip (Command Prompt)
         shell: cmd
         run: |
-          py -m venv .venv || exit /b 1
+          py -3.14 -m venv .venv || exit /b 1
           .venv\Scripts\pip install --quiet -e . || exit /b 1
           .venv\Scripts\prem --version
       - name: The same command in PowerShell
@@ -60,13 +60,16 @@ jobs:
         shell: pwsh
         env:
           UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}\uv-environment   # the pip route above made .venv
+          UV_PYTHON: "3.15"   # the newest Python is what uv gives someone who has none
         run: |
           python -m pip install --quiet uv
           if ($LASTEXITCODE -ne 0) { throw "could not install uv" }
-          uv sync
+          uv sync --extra events
           if ($LASTEXITCODE -ne 0) { throw "uv sync failed" }
           uv run prem --version
           if ($LASTEXITCODE -ne 0) { throw "uv run prem failed" }
+          uv run python -c "import sys, soccerdata; assert sys.version_info[:2] == (3, 15), sys.version; print('soccerdata', soccerdata.__version__, 'loads on', sys.version)"
+          if ($LASTEXITCODE -ne 0) { throw "the packages that read WhoScored do not load on the newest Python" }
       - name: The launcher starts the demo, a second launch only opens it
         shell: pwsh
         run: |
@@ -213,6 +216,40 @@ jobs:
             Start-Sleep -Seconds 2
           }
           Write-Host "the first start fetched the packages, the second did not need to"
+          $global:LASTEXITCODE = 0
+      - name: With a Python too new for those packages the launcher says so and starts
+        # what "py -m venv" gives someone who installed Python lately: pip finds no version of soccerdata there
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Rename-Item .venv .venv-3.14
+          py -3.15 -m venv .venv
+          .venv\Scripts\pip install --quiet -e .
+          if ($LASTEXITCODE -ne 0) { throw "the app itself did not install on Python 3.15" }
+          $env:PREM_DATA_DIR = Join-Path $env:RUNNER_TEMP "prem-too-new"
+          $env:PREM_NO_OPEN = "1"
+          $env:PREM_PORT = "8770"
+          $env:PREM_NO_UPDATE = "1"
+          $out = Join-Path $env:RUNNER_TEMP "too-new.out"
+          $err = Join-Path $env:RUNNER_TEMP "too-new.err"
+          $launcher = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "tools\prem-lab.bat", "--offline" -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          try {
+            $up = $false
+            foreach ($i in 1..120) {
+              try { if ((Invoke-RestMethod "http://127.0.0.1:8770/api/health").status -eq "ok") { $up = $true; break } } catch { }
+              Start-Sleep -Seconds 1
+            }
+            Get-Content $out, $err -ErrorAction SilentlyContinue
+            if (-not $up) { throw "the launcher did not start the app" }
+            $said = Get-Content -Raw $out
+            if ($said -notmatch "need Python 3.11 to 3.14" -or $said -notmatch "py -3.14 -m venv" -or $said -match "Getting the packages") { throw "the launcher should say why, and not try" }
+            $hint = (Invoke-RestMethod "http://127.0.0.1:8770/api/data/auto").events.capability.hint
+            if ($hint -notmatch "Python 3.11 to 3.14") { throw "the Data page should say why too, but says: $hint" }
+          }
+          finally {
+            taskkill /PID $launcher.Id /T /F 2>&1 | Out-Null
+          }
+          Write-Host "on Python 3.15 the app starts and says what WhoScored needs"
           $global:LASTEXITCODE = 0
       - name: Install the test tools and run the tests
         run: |
