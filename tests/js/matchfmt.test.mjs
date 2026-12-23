@@ -24,10 +24,11 @@ test("scorer lines combine a player's goals in minute order and mark penalties a
   assert.deepEqual(scorerLines(undefined), []);
 });
 
-test("kickoff falls back to the Understat date and time when there is no UTC stamp", () => {
+test("kickoff is in the viewer's own time zone with or without a UTC stamp, and says no time when none is known", () => {
   const k = kickoff({ date: "2026-08-22", dt: "2026-08-22 14:00:00" });
-  assert.equal(k.time, "14:00");
-  assert.equal(k.key, "2026-08-22");
+  assert.deepEqual(k, kickoff({ utc: "2026-08-22T14:00:00Z", date: "2026-08-22" }));                      // a stored match's own time is UTC too
+  const day = kickoff({ date: "2026-08-22", dt: "2026-08-22" });
+  assert.deepEqual([day.time, day.key], ["", "2026-08-22"]);
   const utc = kickoff({ utc: "2026-08-22T14:00:00Z", date: "2026-08-22", dt: "2026-08-22 14:00:00" });
   assert.match(utc.time, /^\d\d:\d\d$/);
   assert.match(utc.key, /^2026-08-2[23]$/);                              // the viewer's own calendar day

@@ -31,8 +31,9 @@ export function scorerLines(list = []) {
 
 /** "10 Oct · 20:00" in the viewer's own time zone (Understat's times are UTC). */
 export function kickoff(m) {
-  if (m.utc) {
-    const d = new Date(m.utc);
+  const utc = m.utc || (m.dt?.length >= 19 ? `${m.dt.slice(0, 10)}T${m.dt.slice(11, 19)}Z` : null);
+  if (utc) {
+    const d = new Date(utc);
     if (!Number.isNaN(d.getTime())) {
       return {
         day: d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }),
