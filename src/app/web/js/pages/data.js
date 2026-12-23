@@ -2,6 +2,7 @@
 import { html, useState } from "../lib/html.js";
 import { api, invalidate, useApi } from "../lib/api.js";
 import { useMeta, leagueName } from "../lib/scope.js";
+import { href } from "../lib/router.js";
 import { bytes, cls, plural, relTime } from "../lib/format.js";
 import { Icon } from "../lib/icons.js";
 import { Async, Badge, Button, Card, Notice, PageHead, Select, Switch, toggleFavourite, useDocumentTitle } from "../ui/common.js";
@@ -9,6 +10,7 @@ import { favouritesStore, useStore } from "../lib/store.js";
 import { DataTable } from "../ui/table.js";
 import { Birthdates, CheckCard, Enrichment, EventData, Progress, SyncCard } from "./data-tools.js";
 import { EventReview, FetchControls, FetchPlan } from "./data-events.js";
+import { RunningCard } from "./data-running.js";
 
 const nowSec = () => Date.now() / 1000;
 
@@ -50,8 +52,6 @@ const STATE_TONE = { ok: "good", stale: "warn", failed: "crit", waiting: "warn",
 
 const dayMonth = (ts) => new Date(ts * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 
-/** The page used to open on four counts and a wall of settings, and said "0 problems" while nothing had arrived for a month. It now opens
- *  on the three things a person comes here to learn: is the data current, what is the updater doing, and is anything waiting for them. */
 /** Right after an update that changed how matches are counted, every stored match is worked through again once. Until that is done the
  *  event numbers on other pages can be slow or missing: say so, with how far it is. */
 function BootNotice({ boot }) {
@@ -63,25 +63,27 @@ function BootNotice({ boot }) {
 function StatusHead({ status }) {
   const auto = status.auto, last = auto.last;
   const failures = Object.entries(auto.failures || {});
-  const tables = failures.filter(([k]) => !k.startsWith("events:"));
+  const tables = failures.filter(([k]) => !k.startsWith("events:") && k !== "running");
   const fetcher = failures.filter(([k]) => k.startsWith("events:"));
-  const live = status.matrix.filter((r) => r.league_state === "live" && r.fetched_at != null);
+  const currentSeason = Math.max(...(auto.tracked || []).map((r) => r.season), ...status.matrix.map((r) => r.season));
+  const live = status.matrix.filter((r) => r.season === currentSeason && r.league_state === "live" && r.fetched_at != null);
   const oldest = live.length ? Math.min(...live.map((r) => r.fetched_at)) : null;
   const age = oldest == null ? null : nowSec() - oldest;
   const offline = status.mode.offline;
   // a live table is read at least twice a day; two days without one means something is in the way
-  const behind = tables.length > 0 || (age != null && age > 2 * 86400);
-  const current = oldest == null ? { tone: "outline", word: "Nothing stored yet", text: "Open any league and its season is fetched and kept." }
-    : behind ? { tone: "warn", word: "Behind", text: `League tables were last read ${relTime(age)} (${dayMonth(oldest)}).` }
-      : { tone: "good", word: "Up to date", text: `League tables were read ${relTime(age)}.` };
-  const why = tables.length ? tables[0][1].error : null;
-  const nextTry = tables.length ? Math.min(...tables.map(([, f]) => f.next_try)) : null;
+  const behind = age != null && age > 2 * 86400;
+  const current = offline ? { tone: "outline", word: "Offline" }
+    : tables.length ? { tone: "warn", word: "Refresh failed" }
+      : oldest == null ? { tone: "outline", word: "No current data" }
+        : behind ? { tone: "warn", word: "Behind" } : { tone: "good", word: "Recent" };
+  const nextTry = !offline && auto.auto && auto.prefs.enabled && tables.length ? Math.min(...tables.map(([, f]) => f.next_try)) : null;
   const doing = offline ? "Nothing: offline mode serves what is stored and never asks the network."
     : !auto.auto ? "Nothing: automatic updates are switched off for this run."
       : !auto.prefs.enabled ? "Paused: nothing is fetched until you switch it back on below."
         : auto.running ? "Updating right now."
           : auto.events.process ? `Fetching event data: ${auto.events.process}.`
-            : nextLine(auto) || "Waiting for its first check, shortly after the app starts.";
+            : auto.running_data?.process ? "Reading running data from Sofascore."
+              : nextLine(auto) || "Waiting for its first check, shortly after the app starts.";
   const needs = [];
   if (!auto.events.capability.available && auto.events.enabled) needs.push({ key: "cap", title: "Event data cannot be fetched on this computer", text: `${auto.events.capability.reason} ${auto.events.capability.hint || ""}` });
   // one line per reason, not per league: the same missing piece stops every league
@@ -94,31 +96,43 @@ function StatusHead({ status }) {
   }
   const parked = (auto.plan || []).reduce((n, r) => n + (r.events_parked || 0), 0);
   if (parked) needs.push({ key: "parked", title: `${plural(parked, "match", "matches")} could not be read`, text: "They are listed under Event matches to review below: read each again or leave it out." });
-  return html`<${Card} class="status3-card" pad=${false}>
-    <div class="status3">
-      <div class="stack" style=${{ "--gap": "6px" }}>
-        <span class="label">Is it up to date?</span>
-        <div class="row" style=${{ gap: "8px" }}><${Badge} tone=${current.tone}>${current.word}</${Badge}></div>
-        <p class="small">${current.text}</p>
-        ${why ? html`<p class="small secondary">${why} ${nextTry ? `Nothing for you to do: the app asks again ${until(nextTry)}${tables.length > 1 ? `, for all ${tables.length} league seasons` : ""}.` : ""}</p>` : null}
-      </div>
-      <div class="stack" style=${{ "--gap": "6px" }}>
-        <span class="label">What is it doing?</span>
-        <p class="small">${doing}</p>
-        ${last?.finished && !offline ? html`<p class="small secondary">Last cycle ${relTime(nowSec() - last.finished)}: ${cycleLine(last)}.</p>` : null}
-      </div>
-      <div class="stack" style=${{ "--gap": "6px" }}>
-        <span class="label">What needs you?</span>
-        ${needs.length ? needs.map((n) => html`<div key=${n.key} class="stack" style=${{ "--gap": "2px" }}><b class="small">${n.title}</b><span class="small secondary">${n.text}</span></div>`)
-          : html`<p class="small"><${Icon} name="check" size="sm" /> Nothing. Failed requests are kept and tried again by themselves.</p>`}
-      </div>
+  const events = auto.events;
+  const running = auto.running_data;
+  const eventCount = status.matrix.reduce((n, r) => n + r.events, 0);
+  const tracked = running?.leagues.reduce((n, l) => n + l.tracked, 0) ?? 0;
+  const held = !auto.auto || !auto.prefs.enabled;
+  const eventWord = offline ? "Offline" : events.process ? "Reading" : !events.enabled ? "Off"
+    : held || events.control?.paused ? "Paused" : !events.capability.available ? "Unavailable" : fetcher.length ? "Retry scheduled" : "Enabled";
+  const runningWord = offline ? "Offline" : running?.process ? "Reading" : !running?.enabled ? "Off"
+    : held ? "Paused" : !events.capability.available ? "Unavailable" : running.failure ? "Retry scheduled" : "Enabled";
+  const sources = [
+    { name: "Understat", detail: "Fixtures, tables, shots, xG and xPTS", word: current.word, tone: current.tone,
+      coverage: oldest == null ? "No current-season snapshot" : `Oldest current-season snapshot: ${dayMonth(oldest)} (${relTime(age)})` },
+    { name: "WhoScored", detail: "Scores, lineups, passes and other match events", word: eventWord,
+      tone: eventWord === "Reading" ? "accent" : fetcher.length ? "warn" : "outline", coverage: `${plural(eventCount, "event match", "event matches")} stored` },
+    { name: "Sofascore", detail: "Player distance, sprints and top speed", word: runningWord,
+      tone: runningWord === "Reading" ? "accent" : running?.failure ? "warn" : "outline", coverage: `${plural(tracked, "match", "matches")} with tracking this season${running ? ` · ${running.reads_week}/${running.weekly_limit} reads in the last 7 days` : ""}` },
+  ];
+  return html`<${Card} title="Data sources">
+    <div class="source-grid">${sources.map((s) => html`<section class="source-summary" key=${s.name}>
+      <div class="row wrap between"><h3>${s.name}</h3><${Badge} tone=${s.tone}>${s.word}</${Badge}></div>
+      <p class="small secondary">${s.detail}</p>
+      <p class="small">${s.coverage}</p>
+    </section>`)}</div>
+    ${tables.length ? html`<${Notice} tone="warn" icon="alert"><b>${tables[0][1].error}</b> ${events.enabled && events.capability.available
+        ? "Results, players and events carry on from WhoScored; only xG waits."
+        : oldest == null ? "Current-season data is missing. WhoScored can give it without xG: switch event data on below." : "The app is using saved Understat data. Switch event data on below to keep results and players current from WhoScored."} ${nextTry ? `Next retry ${until(nextTry)}.` : ""}${" "}
+      <a class="link" href=${href("/league")}>View standings</a> · <a class="link" href=${href("/matches")}>View match reports</a></${Notice}>` : null}
+    <div class="data-now">
+      <p class="small"><b>Updater</b> · ${doing}${last?.finished && !offline ? ` Last cycle ${relTime(nowSec() - last.finished)}.` : ""}</p>
+      ${needs.length ? html`<div class="stack" style=${{ "--gap": "4px" }}>${needs.map((n) => html`<p class="small" key=${n.key}><b>${n.title}.</b> ${n.text}</p>`)}</div>` : null}
     </div>
   </${Card}>`;
 }
 
 // ------------------------------------------------------------------ automatic updates
 
-const PAGE_SECONDS = 1.5, EVENT_SECONDS = 30, EVENT_RUN = 20;   // the updater's pace: a match page, a match of event data (read and pause), matches per run
+const PAGE_SECONDS = 1.5, EVENT_SECONDS = 26, EVENT_RUN = 60;   // the updater's pace: a match page, a match of event data (read and pause), matches per run
 
 /** "about 40 seconds", "about 8 minutes". */
 function roughly(seconds) {
@@ -132,7 +146,7 @@ function roughly(seconds) {
 function updatePreview(auto) {
   const plan = auto.plan || [], budget = auto.budget || {}, ev = auto.events;
   const failures = Object.entries(auto.failures || {});
-  const tablesDown = failures.filter(([k]) => !k.startsWith("events:"));
+  const tablesDown = failures.filter(([k]) => !k.startsWith("events:") && k !== "running");
   const live = (auto.tracked || []).length;
   const steps = [];
   let seconds = 0;
@@ -177,22 +191,23 @@ function AutoCard({ auto, mode, reload }) {
   const preview = canRun ? updatePreview(auto) : null;
   const status = !auto.auto
     ? (offline ? "Automatic updates are off in demo and offline mode." : "Automatic updates are switched off for this run (PREM_AUTO=0).")
-    : !prefs.enabled ? "Paused: nothing is fetched until you switch it back on."
+    : !prefs.enabled ? "Automatic updates are paused."
       : auto.running ? "Updating right now…"
         : `${auto.next_at ? nextLine(auto) : last?.finished ? "The next check happens shortly after the app starts." : "The first check happens shortly after the app starts."}${last?.finished ? ` Last cycle finished ${relTime(nowSec() - last.finished)}: ${cycleLine(last)}${last.backlog ? `, ${last.backlog} still to fetch (carried on next cycle)` : ""}.` : ""}`;
   const eventsOn = Boolean(ev.enabled);
   const evLeagues = prefs.events.leagues;
-  return html`<${Card} title="Automatic updates" sub="While the app is open it follows the fixture list and wakes up only when a match can have changed something: shortly after each full time (and at half time for the matches you follow), and while a result or its xG is still coming. A match page is fetched once and kept for good; finished seasons are never fetched again."
+  return html`<${Card} title="Automatic updates" sub="Refresh data in the background while Prem Lab is open."
     actions=${html`<${Button} icon="refresh" disabled=${busy || !auto.auto || !prefs.enabled || auto.running} onClick=${runNow} title=${preview ? `Now, instead of at the next check: ${preview.steps.join("; ")}. Takes ${preview.time}.` : "Look for new data now instead of waiting for the next check"}>Update now</${Button}>`}>
     <div class="stack" style=${{ "--gap": "16px" }}>
       <div class="row between wrap" style=${{ gap: "12px" }}>
-        <${Switch} checked=${Boolean(auto.auto && prefs.enabled)} onChange=${(v) => save({ enabled: v })}>Keep league data and match pages up to date by itself</${Switch}>
+        <${Switch} checked=${Boolean(auto.auto && prefs.enabled)} onChange=${(v) => save({ enabled: v })}>Automatic fetching</${Switch}>
         <span class=${cls("badge", auto.running ? "accent" : auto.auto && prefs.enabled ? "good" : "outline")}>${auto.running ? "Running" : auto.auto && prefs.enabled ? "On" : "Off"}</span>
       </div>
       <p class="small secondary">${status}</p>
-      ${canRun ? html`<div class="well small update-preview"><b>Update now will:</b>
+      ${canRun ? html`<details class="well small update-preview"><summary>What Update now does</summary>
         <ol>${preview.steps.map((t, i) => html`<li key=${i}>${t}</li>`)}</ol>
-        <span class="muted">Takes ${preview.time}. Nothing already stored is fetched again.${asked != null ? ` Asked just now${asked ? `: ${plural(asked, "waiting request")} tried again at once` : ""}.` : ""}</span></div>` : null}
+        <span class="muted">Usually takes ${preview.time}.</span></details>` : null}
+      ${asked != null ? html`<p class="small" role="status">Update requested.${asked ? ` Released ${plural(asked, "waiting request")} for retry.` : ""}</p>` : null}
       ${error ? html`<${Notice} tone="crit" icon="alert">${error.message}</${Notice}>` : null}
       <div class="auto-prefs">
         <div class="stack" style=${{ "--gap": "6px" }}>
@@ -203,7 +218,7 @@ function AutoCard({ auto, mode, reload }) {
         <div class="stack" style=${{ "--gap": "8px" }}>
           <span class="label">Event data (passes, duels, carries, maps)</span>
           <${Switch} checked=${eventsOn} onChange=${(v) => save({ events: { enabled: v } })}>Fetch event data: every match at full time, and older ones bit by bit</${Switch}>
-          <span class="xsmall muted">${prefs.events.enabled === null ? "On because event data is already stored here. " : ""}Slow by design (about 15 seconds a match), so it runs in a separate process, a few dozen matches at a time, and carries on from where it stopped.</span>
+          <span class="xsmall muted">${prefs.events.enabled === null ? "On because event data is already stored here. " : ""}About 25 seconds a match, in a separate process, until nothing is missing. It carries on from where it stopped.</span>
           ${ev.process ? html`<span class="small"><b>Fetching now:</b> ${ev.process}</span>` : null}
         </div>
       </div>
@@ -262,6 +277,7 @@ function CycleCard({ auto }) {
 
 /** "events:La_liga:2026" -> "Event data: La Liga 2026/27"; "EPL:2025" -> "Premier League 2025/26". */
 function failureName(key) {
+  if (key === "running") return "Running data (Sofascore)";
   const [first, ...rest] = key.split(":");
   const events = first === "events";
   const [league, season] = events ? rest : [first, rest[0]];
@@ -299,30 +315,36 @@ function Activity({ auto }) {
 // ------------------------------------------------------------------ what is stored
 
 function Coverage({ status, meta }) {
+  const [season, setSeason] = useState("latest");
+  const seasons = [...new Set(status.matrix.map((r) => r.season))].sort((a, b) => b - a);
   const order = meta.meta.leagues.map((l) => l.code);
-  const rows = [...status.matrix].sort((a, b) => order.indexOf(a.league) - order.indexOf(b.league) || b.season - a.season);
+  const rows = status.matrix.filter((r) => season === "all" || r.season === (season === "latest" ? seasons[0] : Number(season)))
+    .sort((a, b) => order.indexOf(a.league) - order.indexOf(b.league) || b.season - a.season);
   const now = nowSec();
   const cols = [
     { key: "league", label: "League", sortable: false, className: "strong", render: (r) => leagueName(meta.meta, r.league) },
     { key: "season", label: "Season", sortable: false, render: (r) => r.label },
-    { key: "state", label: "", sortable: false, render: (r) => (r.league_state ? html`<${Badge} tone=${r.league_state === "final" ? "good" : ""}>${r.league_state === "final" ? "Final" : "Live"}</${Badge}>` : html`<${Badge} tone="warn">Not fetched</${Badge}>`) },
-    { key: "played", label: "Played", num: true, sortable: false, title: "Matches played so far, of the fixtures in the season.", render: (r) => (r.played == null ? html`<span class="muted">–</span>` : html`<span class="num">${r.played}<span class="muted"> / ${r.fixtures}</span></span>`) },
-    { key: "pages", label: "Match pages (scorers, shots, positions)", sortable: false, width: "230px", render: (r) => (r.pages ? html`<div class="cov"><${Progress} done=${r.pages[0]} total=${r.pages[1] || 1} tone=${r.pages[0] >= r.pages[1] && r.pages[1] ? "done" : ""} /><span class="xsmall muted num">${r.pages[0]} of ${r.pages[1]}</span></div>` : html`<span class="muted">–</span>`) },
-    { key: "events", label: "Event data (maps, passing, duels)", sortable: false, width: "230px", render: (r) => (r.played == null ? (r.events ? html`<span class="xsmall muted num">${r.events} stored</span>` : html`<span class="muted">–</span>`) : html`<div class="cov"><${Progress} done=${r.events} total=${r.played || 1} tone=${r.events >= r.played && r.played ? "done" : ""} /><span class="xsmall muted num">${r.events} of ${r.played}</span></div>`) },
+    { key: "state", label: "Status", sortable: false, render: (r) => (r.league_state ? html`<${Badge} tone=${r.league_state === "final" ? "good" : ""}>${r.league_state === "final" ? "Final" : "In progress"}</${Badge}>` : r.finished != null ? html`<${Badge} title="Understat has not been read for this season: its fixtures and results are WhoScored's">From WhoScored</${Badge}>` : html`<${Badge} tone="warn">Not fetched</${Badge}>`) },
+    { key: "finished", label: "Matches played", num: true, sortable: false, title: "Finished matches known from either source.", render: (r) => r.finished ?? html`<span class="muted">–</span>` },
+    { key: "played", label: "Understat results", num: true, sortable: false, title: "Results in the saved Understat snapshot, out of its scheduled fixtures.", render: (r) => (r.played == null ? html`<span class="muted">–</span>` : html`<span class="num">${r.played}<span class="muted"> / ${r.fixtures}</span></span>`) },
+    { key: "pages", label: "Understat pages", sortable: false, render: (r) => (r.pages ? html`<div class="cov"><${Progress} done=${r.pages[0]} total=${r.pages[1] || 1} tone=${r.pages[0] >= r.pages[1] && r.pages[1] ? "done" : ""} /><span class="xsmall muted num">${r.pages[0]} of ${r.pages[1]}</span></div>` : html`<span class="muted">–</span>`) },
+    { key: "events", label: "WhoScored matches", sortable: false, title: "Finished matches read in full from WhoScored.", render: (r) => (r.finished && r.events ? html`<div class="cov"><${Progress} done=${Math.min(r.events, r.finished)} total=${r.finished} tone=${r.events >= r.finished ? "done" : ""} /><span class="xsmall muted num">${r.events} of ${Math.max(r.finished, r.events)}</span></div>` : html`<span class="num">${r.events || html`<span class="muted">–</span>`}</span>`) },
     { key: "squads", label: "Squad lists", sortable: false, render: (r) => (r.squads ? html`<span class="small num">${r.squads.clubs} clubs, ${r.squads.players} players${r.squads.sparse ? " (sparse)" : ""}</span>` : html`<span class="muted">–</span>`) },
-    { key: "fetched", label: "Updated", sortable: false, render: (r) => (r.fetched_at == null ? html`<span class="muted">–</span>` : relTime(now - r.fetched_at)) },
+    { key: "fetched", label: "Understat updated", sortable: false, render: (r) => (r.fetched_at == null ? html`<span class="muted">–</span>` : relTime(now - r.fetched_at)) },
   ];
-  return html`<${Card} flush title="What is on this computer" sub="Every league season stored, and how complete each layer is. Match pages and event data fill in by themselves; a finished season only ever needs fetching once.">
-    ${rows.length ? html`<${DataTable} columns=${cols} rows=${rows} rowKey=${(r) => r.league + r.season} dense caption="Coverage of stored data" maxHeight="520px" />` : html`<div class="card-body muted">Nothing stored yet.</div>`}
+  return html`<${Card} flush title="What is on this computer" sub="WhoScored can have newer matches than the saved Understat results."
+    actions=${seasons.length > 1 ? html`<${Select} compact label="Coverage season" value=${season}
+      options=${[{ value: "latest", label: "Latest season" }, { value: "all", label: "All seasons" }, ...seasons.slice(1).map((s) => ({ value: String(s), label: `${s}/${String(s + 1).slice(-2)}` }))]} onChange=${setSeason} />` : null}>
+    ${rows.length ? html`<${DataTable} columns=${cols} rows=${rows} rowKey=${(r) => r.league + r.season} dense caption="Coverage of stored data" maxHeight="520px" />` : html`<div class="card-body muted">No data for this selection.</div>`}
   </${Card}>`;
 }
 
 const KIND = {
   league: "League seasons (Understat)", match: "Match pages: shots, scorers (Understat)", team: "Team pages (Understat)", player: "Player pages (Understat)", fav: "Favourite positions", dob: "Birthdates (Wikidata)",
-  roster: "Squad lists (ESPN)", ws_raw: "Event data, raw (WhoScored)", ws_silver: "Event data, parsed", ws_gold: "Event counters", events: "Event data (older format)", kv: "Your data and settings",
+  roster: "Squad lists (ESPN)", sofa_run: "Running data (Sofascore)", ws_list: "Fixtures and results (WhoScored)", ws_raw: "Event data, raw (WhoScored)", ws_silver: "Event data, parsed", ws_gold: "Event counters", events: "Event data (older format)", kv: "Your data and settings",
 };
 const LAYERS = [
-  { title: "Raw", keys: ["league", "match", "team", "player", "roster", "dob", "fav", "ws_raw"], text: "Every response exactly as the source served it. Never edited, never fetched twice. This is what makes the rest rebuildable." },
+  { title: "Raw", keys: ["league", "match", "team", "player", "roster", "dob", "fav", "ws_list", "ws_raw", "sofa_run"], text: "Every response exactly as the source served it. Never edited, never fetched twice. This is what makes the rest rebuildable." },
   { title: "Parsed", keys: ["ws_silver"], text: "Event matches turned into compact tables of every action (type, player, pitch position, qualifiers). Maps and new measures read these." },
   { title: "Counters", keys: ["ws_gold"], text: "Per-match totals for every player and team. Season numbers are sums of these, and every metric is a formula over them." },
 ];
@@ -356,52 +378,58 @@ function Storage({ status, reload }) {
 
 function HowItWorks() {
   const items = [
-    ["Start", "The first time a page needs a league season, it is fetched from Understat and stored. After that it loads from this computer."],
+    ["Start", "The first time a page needs a league season, it is fetched from Understat and stored. After that it loads from this computer. If Understat does not answer, WhoScored can give the season instead, without xG."],
     ["Stay current", "The updater works out from the fixture list when something can have changed, and wakes then. A finished season is never asked for again; a live one refreshes around match days; each finished match adds one match page (and, if switched on, one event file)."],
     ["Never lose a response", "Responses are stored exactly as received, before any interpretation. Parsed tables and counters are derived from them, so a bug fix or a new metric rebuilds from disk and never costs a request."],
+    ["Two sources, one season", "Understat gives xG; WhoScored gives results, line-ups and every action. A match Understat has not published yet counts from WhoScored, once, and xG covers only the matches that have it."],
     ["Fail safely", "A failed request keeps what is stored, backs off (5 min, 10, 20 … 6 h) and tries again by itself. One failing league never stops another. A season that does not exist yet is not treated as an error."],
     ["Say what is missing", "A number with no data behind it is blank, never zero. Pages say how many matches or players a figure rests on, and this page shows what has arrived."],
     ["Work offline", "With PREM_OFFLINE=1 nothing touches the network and everything stored is served."],
   ];
   // reference, read once: closed until asked for, so it does not add a screen to a page people open to check on things
-  return html`<details class="card fold"><summary><span class="card-title">How the data layer works</span><span class="muted small">six rules it keeps</span></summary>
+  return html`<details class="card fold"><summary><span class="card-title">How the data layer works</span><span class="muted small">seven rules it keeps</span></summary>
     <div class="card-body"><dl class="gloss">${items.map(([t, d]) => html`<div key=${t}><dt>${t}</dt><dd>${d}</dd></div>`)}</dl></div>
+  </details>`;
+}
+
+function DataDetails({ title, sub, children }) {
+  return html`<details class="card fold data-details"><summary><span class="card-title">${title}</span><span class="small muted">${sub}</span></summary>
+    <div class="card-body stack" style=${{ "--gap": "16px" }}>${children}</div>
   </details>`;
 }
 
 function DataView({ status, meta, reload }) {
   const auto = status.auto;
-  const cache = status.leagues;
-  const stored = Object.values(status.store.kinds).reduce((n, k) => n + k.count, 0);
-  const eventMatches = (status.events || []).reduce((n, e) => n + e.matches, 0);
+  const failureCount = Object.keys(auto.failures || {}).length;
   return html`
-    <${PageHead} eyebrow="System" title="Data" sub=${status.mode.demo ? "You are looking at a synthetic demo world." : "Everything you see is served from this computer. The app keeps it up to date by itself and shows here what it holds, what it did and what failed."}
-      actions=${html`<${Button} icon="refresh" onClick=${reload}>Refresh</${Button}>`} />
+    <${PageHead} title="Data" sub=${status.mode.demo ? "Demo world with synthetic match data." : "Check source health, stored matches and what the updater will do next."}
+      actions=${html`<${Button} icon="refresh" onClick=${reload}>Refresh status</${Button}>`} />
     <${BootNotice} boot=${status.boot} />
     ${status.mode.demo ? null : html`<${StatusHead} status=${status} />`}
-    <div class="tiles">
-      <div class="tile"><span class="label">Source</span><span class="value figure" style=${{ fontSize: "24px" }}>${status.mode.demo ? "Demo world" : status.mode.offline ? "Offline cache" : "Understat"}</span><span class="delta">${status.mode.demo ? "synthetic players and results" : "read at a polite pace, stored locally"}</span></div>
-      <div class="tile"><span class="label">On disk</span><span class="value figure">${bytes(status.store.total_bytes)}</span><span class="delta">${stored.toLocaleString("en-GB")} stored items</span></div>
-      <div class="tile"><span class="label">League seasons</span><span class="value figure">${cache.length}</span><span class="delta">${cache.filter((c) => c.complete).length} final, ${cache.filter((c) => !c.complete).length} live</span></div>
-      <div class="tile"><span class="label">Event matches</span><span class="value figure">${eventMatches.toLocaleString("en-GB")}</span><span class="delta">${eventMatches ? "maps and event metrics available" : "none stored yet"}</span></div>
-    </div>
     <span class="wide-page" hidden></span>
-    ${status.mode.demo ? html`<${DemoUpdates} status=${status} />` : html`<div class=${"mrow " + (auto.auto ? "m-n2" : "")}><${AutoCard} auto=${auto} mode=${status.mode} reload=${reload} />
-      ${auto.auto ? html`<${FetchControls} auto=${auto} reload=${reload} />` : null}</div>
-    <div class=${"mrow " + (auto.plan?.length ? "m-7-5" : "")}><${FetchPlan} auto=${auto} /><${CycleCard} auto=${auto} /></div>
-    <div class="mrow m-n2"><${Activity} auto=${auto} /><${Failures} auto=${auto} /></div>`}
     <${Coverage} status=${status} meta=${meta} />
-    <div class="grid cols-2 top">
-      <${EventData} status=${status} meta=${meta} />
-      <${Storage} status=${status} reload=${reload} />
-    </div>
+    ${status.mode.demo ? html`<${DemoUpdates} status=${status} />` : html`
+      <${DataDetails} title="Update settings" sub="Fetch now, choose leagues and change limits">
+        <div class=${"mrow " + (auto.auto ? "m-n2" : "")}><${AutoCard} auto=${auto} mode=${status.mode} reload=${reload} />
+          ${auto.auto ? html`<${FetchControls} auto=${auto} reload=${reload} />` : null}</div>
+        <${RunningCard} auto=${auto} reload=${reload} />
+      </${DataDetails}>
+      <${DataDetails} title="Activity and retries" sub=${failureCount ? `${plural(failureCount, "request")} waiting to retry` : "Fetch plan and recent activity"}>
+        <${Failures} auto=${auto} />
+        <div class=${"mrow " + (auto.plan?.length ? "m-7-5" : "")}><${FetchPlan} auto=${auto} /><${CycleCard} auto=${auto} /></div>
+        <${Activity} auto=${auto} />
+      </${DataDetails}>`}
+    <${EventData} status=${status} meta=${meta} />
     <${EventReview} status=${status} meta=${meta} reload=${reload} />
+    <${DataDetails} title="Storage and tools" sub=${bytes(status.store.total_bytes) + " stored locally"}>
+      <${Storage} status=${status} reload=${reload} />
+      <div class="grid cols-2 top">
+        <div class="stack"><${SyncCard} status=${status} meta=${meta} onStarted=${reload} /><${CheckCard} status=${status} /></div>
+        <div class="stack"><${Enrichment} status=${status} /><${Birthdates} status=${status} meta=${meta} /></div>
+      </div>
+    </${DataDetails}>
     <${HowItWorks} />
-    <h2 class="section-h">Tools</h2>
-    <div class="grid cols-2 top">
-      <div class="stack"><${SyncCard} status=${status} meta=${meta} onStarted=${reload} /><${CheckCard} status=${status} /></div>
-      <div class="stack"><${Enrichment} status=${status} /><${Birthdates} status=${status} meta=${meta} /></div>
-    </div>`;
+  `;
 }
 
 export default function DataPage() {
