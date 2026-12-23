@@ -135,9 +135,10 @@ class ShotTotals:
 
     def add(self, s: Shot) -> None:
         goal = s.result == "Goal"
+        xg = s.xg if s.xg == s.xg else 0.0     # a shot read from WhoScored has no xG (NaN): it counts as a shot and adds nothing to the xG sums
         self.n += 1
         self.goals += goal
-        self.xg += s.xg
+        self.xg += xg
         self.sot += s.result in ON_TARGET
         self.blocked += s.result == "BlockedShot"
         self.off += s.result == "MissedShots"
@@ -148,23 +149,23 @@ class ShotTotals:
         if s.situation == "Penalty":
             self.pens += 1
             self.pen_goals += goal
-            self.pen_xg += s.xg
+            self.pen_xg += xg
         else:
-            self.xg_np += s.xg
+            self.xg_np += xg
             if s.situation in SET_PIECE:
                 self.sp_shots += 1
-                self.sp_xg += s.xg
+                self.sp_xg += xg
                 self.sp_goals += goal
             else:
                 self.op_shots += 1
-                self.op_xg += s.xg
+                self.op_xg += xg
         if s.situation == "DirectFreekick":
             self.fk += 1
             self.fk_goals += goal
-            self.fk_xg += s.xg
+            self.fk_xg += xg
         if s.shot_type == "Head":
             self.head += 1
-            self.head_xg += s.xg
+            self.head_xg += xg
             self.head_goals += goal
         self.dist += distance_m(s)
         self.box += in_box(s)

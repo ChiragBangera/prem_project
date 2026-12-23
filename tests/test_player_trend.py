@@ -98,6 +98,21 @@ def test_a_player_who_stayed_has_all_of_his_clubs_matches_and_those_he_did_not_p
     assert [e is not None for *_x, e in got] == [True, True, False, False, True, True]                # and in 1006 he is not in the page
 
 
+def test_a_match_without_xg_ends_the_recent_form_of_xg_measures_and_is_not_counted_behind_them(league):
+    unknown = float("nan")
+    pages = bo_pages()
+    pages[1010] = page(1010, away=(entry(BO, 90, venue="a", shots=4, key_passes=2, xg=unknown, xa=unknown, xgchain=unknown, xgbuildup=unknown),))   # WhoScored's
+    out = build_trend(BO, league, pages, group="MID", name="Bo Playmaker", team="Alpha FC", window=2)
+    xg, shots = out["series"]["xg90"] if "xg90" in out["series"] else out["series"]["npxg90"], out["series"]["shots90"]
+    assert xg["xg"] is True and xg["m"][-1] is None and xg["r"][-1] is None and xg["r"][-2] is not None
+    assert xg["c"][-1] == xg["c"][-2]                                                                 # his season figure is what it was
+    assert "xg" not in shots and shots["r"][-1] == 6.3                                                # counts are real in every match
+    away = out["splits"]["venue"]["away"]
+    assert (away["matches"], away["xg_matches"], away["minutes"], away["xg_minutes"]) == (2, 1, 120, 30)
+    full = build_trend(BO, league, bo_pages(), group="MID", name="Bo Playmaker", team="Alpha FC", window=2)
+    assert not any("xg" in s for s in full["series"].values()) and "xg_matches" not in full["splits"]["venue"]["away"]
+
+
 def test_a_player_who_moved_has_each_clubs_matches_from_where_he_actually_played(league):
     got = his_matches(CY, league, cy_pages())
     assert [f.id for f, *_ in got] == [1001, 1003, 1004, 1007, 1008, 1011]

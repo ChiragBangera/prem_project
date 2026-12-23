@@ -30,7 +30,8 @@ class MatchBook:
         return (len(stamps), max((t for _i, t in stamps), default=0.0))
 
     def pages(self, ls: LeagueSeason) -> dict[int, MatchPage]:
-        """Fixture id -> the stored match page, for the played fixtures that have one. Blocking: call it from a worker thread."""
+        """Fixture id -> the stored match page, for the fixtures Understat has as played that have one. Blocking: call it from a worker thread."""
+        ls = ls.base or ls
         key = (ls.league, ls.season)
         version = self._version(ls)
         with self._lock:
@@ -49,6 +50,7 @@ class MatchBook:
 
     def coverage(self, ls: LeagueSeason, pages: dict[int, MatchPage] | None = None) -> tuple[int, int]:
         """``(played fixtures with a page, played fixtures)``."""
+        ls = ls.base or ls
         pages = self.pages(ls) if pages is None else pages
         return len(pages), sum(1 for f in ls.fixtures if f.played)
 

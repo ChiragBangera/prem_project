@@ -123,6 +123,11 @@ def _fixtures(raw: Any, warnings: list[str]) -> list[Fixture]:
             )
         except (KeyError, TypeError):
             warnings.append("Skipped an unreadable fixture row.")
+    return number_rounds(fixtures)
+
+
+def number_rounds(fixtures: list[Fixture]) -> list[Fixture]:
+    """Put fixtures in order of kickoff and number their matchweeks: a club's nth match is in its nth."""
     fixtures.sort(key=lambda f: (f.dt, f.id))
     counts: dict[str, int] = {}
     for fixture in fixtures:

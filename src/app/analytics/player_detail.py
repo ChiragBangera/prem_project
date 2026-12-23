@@ -157,7 +157,7 @@ def finishing(shots: Sequence[Shot]) -> dict:
 def shot_rows(shots: Sequence[Shot]) -> list[dict]:
     return [
         {
-            "id": s.id, "minute": s.minute, "x": round(s.x, 4), "y": round(s.y, 4), "xg": round(s.xg, 3),
+            "id": s.id, "minute": s.minute, "x": round(s.x, 4), "y": round(s.y, 4), "xg": round(s.xg, 3) if s.xg == s.xg else None,
             "result": s.result, "situation": s.situation, "type": s.shot_type, "last_action": s.last_action,
             "date": s.date, "season": s.season, "match_id": s.match_id,
             "opponent": s.away if s.venue == "h" else s.home, "venue": s.venue, "assisted_by": s.assisted_by,
@@ -197,12 +197,18 @@ def career_rows(career: Sequence[CareerSeason], dob: str | None = None) -> list[
     return rows
 
 
-def player_detail(row: dict, page: PlayerPage | None, seasons: Sequence[int], team_context: dict | None = None, pools: dict | None = None) -> dict:
+def player_detail(row: dict, page: PlayerPage | None, seasons: Sequence[int], team_context: dict | None = None, pools: dict | None = None,
+                  stored: Sequence[Shot] = ()) -> dict:
+    """``stored`` are his shots from the season's stored match pages: they fill in for the matches his own Understat page does not have (all of them
+    when that page could not be read). The finishing numbers rest on the shots that have xG."""
     shots = [s for s in (page.shots if page else []) if not seasons or s.season in seasons]
+    have = {s.match_id for s in shots}
+    shots = shots + sorted((s for s in stored if s.match_id not in have), key=lambda s: (s.date, s.match_id, s.minute))
+    rated = [s for s in shots if s.xg == s.xg]
     return {
         "player": {k: row[k] for k in (
             "id", "name", "team", "teams", "league", "seasons", "pos", "group", "group_source", "group_conf",
-            "favorite", "dob", "dob_basis", "age", "minutes", "games", "sample", "in_pool", "tags", "output", "score_full", "pool_n", "pos2", "pos_min",
+            "favorite", "dob", "dob_basis", "age", "minutes", "games", "sample", "in_pool", "tags", "output", "score_full", "pool_n", "pos2", "pos_min", "xg_minutes",
         )},
         "group_label": GROUP_LABELS.get(row["group"], row["group"]),
         "profile": profile(row),
@@ -210,7 +216,7 @@ def player_detail(row: dict, page: PlayerPage | None, seasons: Sequence[int], te
         "events": event_summary(row, pools),
         "outcomes": outcomes(row),
         "totals": {k: row[k] for k in ("goals", "npg", "assists", "shots", "kp", "yellow", "red", "xg", "npxg", "xa", "xgchain", "xgbuildup", "g_xg", "a_xa", "g_xg_z")},
-        "finishing": finishing(shots) if shots else None,
+        "finishing": finishing(rated) if rated else None,
         "shots": shot_rows(shots),
         "career": career_rows(page.career, row.get("dob")) if page else [],
         "team_context": team_context,

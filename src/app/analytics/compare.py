@@ -64,7 +64,7 @@ def compare_players(rows: Sequence[dict]) -> dict:
         )
     return {
         "players": [
-            {k: r.get(k) for k in ("id", "name", "team", "league", "age", "group", "minutes", "games", "output", "tags", "sample", "pool_n",
+            {k: r.get(k) for k in ("id", "name", "team", "league", "age", "group", "minutes", "games", "output", "score_full", "tags", "sample", "pool_n",
                                     "goals", "xg", "assists", "xa", "shots", "g_xg", "g_xg_z", "npxg", "group_source", "ev_minutes", "ev_in_pool")}
             for r in rows
         ],
@@ -124,7 +124,7 @@ def compare_teams(ls: LeagueSeason, name_a: str, name_b: str) -> dict:
                              "hxg": f.hxg, "axg": f.axg})
 
     def series(team):
-        return [round(m.xgd, 3) for m in team.history]
+        return [round(m.xgd, 3) for m in team.history if m.has_xg]
 
     return {
         "a": {"team": a.name, "short": a.short, "row": ra, "percentiles": team_percentiles(table, a.name)},

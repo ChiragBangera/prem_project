@@ -19,7 +19,7 @@ import numpy as np
 
 from app.data.models import LeagueSeason
 from app.events import counters as C
-from app.metrics.registry import NAN, Frame, percentile_of
+from app.metrics.registry import NAN, UNDERSTAT_ONLY, Frame, percentile_of
 from app.metrics.team import TEAM_METRICS
 
 from .players import SHOT_FIELDS
@@ -35,6 +35,7 @@ class TeamInput:
 
     ls: LeagueSeason
     shots: dict[str, dict] | None = None   # Understat team name -> {"for": sums, "against": sums, "matches": n}; None unless nearly every match page is stored
+    shots_xg: dict[str, dict] | None = None  # the same over the matches that have xG, when some do not (a season completed from WhoScored)
     events: dict[str, dict] | None = None  # Understat team name -> {"c", "a", "matches", "formations", "managers", "age"}; None if no event data
     ages: dict[str, float] | None = None   # Understat team name -> minutes-weighted mean age of players with a confirmed age
 
@@ -50,7 +51,10 @@ class TeamDataset:
 
 
 def _history_sums(ls: LeagueSeason, name: str) -> dict[str, float]:
-    h = ls.teams[name].history
+    return _sums(ls.teams[name].history)
+
+
+def _sums(h: list) -> dict[str, float]:
     n = len(h)
     sums = {
         "matches": n, "pts": sum(m.pts for m in h), "wins": sum(m.result == "w" for m in h), "draws": sum(m.result == "d" for m in h),
@@ -67,9 +71,14 @@ def build_team_dataset(inputs: Sequence[TeamInput]) -> TeamDataset:
     entries: list[tuple[TeamInput, str]] = [(inp, name) for inp in inputs for name in inp.ls.teams if inp.ls.teams[name].history]
     n = len(entries)
     frame = Frame(n)
+    # the chance numbers (xG, xPts, deep completions, PPDA) come from Understat; a result taken from WhoScored has none. They are summed over the
+    # matches that have them, and the measures built on them are worked out against those matches' own points and goals
+    with_xg = [[m for m in inp.ls.teams[name].history if m.has_xg] for inp, name in entries]
+    seen = [_sums(h) for h in with_xg]
     hist = [_history_sums(inp.ls, name) for inp, name in entries]
+    behind = any(len(a) != len(inp.ls.teams[name].history) for a, (inp, name) in zip(with_xg, entries, strict=True))
     for key in hist[0] if hist else ():
-        frame.set(key, [h[key] for h in hist])
+        frame.set(key, [(s if key in UNDERSTAT_ONLY else h)[key] if key not in UNDERSTAT_ONLY or s["matches"] else NAN for h, s in zip(hist, seen, strict=True)])
     for k in SHOT_FIELDS:
         frame.set(f"s_{k}", [NAN if (inp.shots is None or name not in inp.shots) else inp.shots[name]["for"].get(k, 0) for inp, name in entries])
         frame.set(f"sa_{k}", [NAN if (inp.shots is None or name not in inp.shots) else inp.shots[name]["against"].get(k, 0) for inp, name in entries])
@@ -80,6 +89,16 @@ def build_team_dataset(inputs: Sequence[TeamInput]) -> TeamDataset:
     frame.set("w_matches", [NAN if e is None else e["matches"] for e in ev])
     frame.set("squad_age", [NAN if (inp.ages is None or name not in inp.ages) else inp.ages[name] for inp, name in entries])
     frame.set("players_used", [sum(1 for p in inp.ls.players if name in p.teams and p.minutes > 0) for inp, name in entries])
+
+    if behind:
+        def shot(book: str, side: str, k: str) -> np.ndarray:
+            found = [(getattr(inp, book) or {}).get(name) for inp, name in entries]
+            return np.array([NAN if f is None else f[side].get(k, 0) for f in found], dtype=float)
+
+        frame.understat = frame.narrowed(**{key: np.array([s[key] if s["matches"] else NAN for s in seen], dtype=float) for key in seen[0]},
+                                         **{f"{pre}_{k}": shot("shots_xg", side, k) for pre, side in (("s", "for"), ("sa", "against")) for k in SHOT_FIELDS})
+        covered = [(inp.shots or {}).get(name) for inp, name in entries]
+        frame.shots = frame.narrowed(matches=np.array([NAN if c is None else c["matches"] for c in covered], dtype=float))
 
     # the pool: teams are ranked within their own league and season
     league_season = np.array([f"{inp.ls.league}:{inp.ls.season}" for inp, _n in entries])
@@ -93,7 +112,7 @@ def build_team_dataset(inputs: Sequence[TeamInput]) -> TeamDataset:
         p = np.full(n, NAN)
         for label in dict.fromkeys(league_season):
             members = league_season == label
-            pool = members & in_pool & np.isfinite(value)
+            pool = members & (np.nan_to_num(metric.frame_of(frame)["matches"]) >= MIN_POOL_MATCHES) & np.isfinite(value)
             if pool.sum() >= 4:
                 pooled = np.sort(value[pool])
                 sel = members & np.isfinite(value)

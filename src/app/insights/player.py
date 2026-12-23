@@ -82,7 +82,7 @@ def player_insights(row: dict, *, finishing: dict | None = None, career: Sequenc
         if top_pct >= 80:
             out.append(Insight(
                 f"player.{row['id']}.standout", "profile",
-                f"{'Elite' if top_pct >= 92 else 'Very strong'} for {SHORT[top_key]}: {ordinal(rank)} of {row['pool_n']} {WORDS[group]} ({_rate(row, top_key)} per 90).",
+                f"{'Elite' if top_pct >= 92 else 'Very strong'} for {SHORT[top_key]}: {ordinal(rank)} of {row.get('pool_of', {}).get(top_key, row['pool_n'])} {WORDS[group]} ({_rate(row, top_key)} per 90).",
                 f"That puts him in the top {max(1, round(100 - top_pct))}% of {WORDS[group]} with enough minutes to count.",
                 tone="positive", score=clamp_score(50 + 0.45 * (top_pct - 80) + 12), confidence=confidence,
                 evidence=[ev(METRIC_BY_KEY[top_key].short, _rate(row, top_key)), ev("Percentile", f"{round(top_pct)}"), ev("Minutes", minutes)],
@@ -126,14 +126,14 @@ def player_insights(row: dict, *, finishing: dict | None = None, career: Sequenc
                 f"Finishing is in line with the chances: {finishing['np_goals']} goals from {f1(finishing['np_xg'])} xG.",
                 "Nothing here suggests the goal tally is inflated or suppressed.", tone="neutral", score=30, confidence="medium",
                 evidence=[ev("Goals (np)", finishing["np_goals"]), ev("xG (np)", f1(finishing["np_xg"]))], entities=ent, link=link))
-    elif abs(row["g_xg_z"]) >= 1.8 and row["shots"] >= 20:
+    elif row["g_xg_z"] is not None and abs(row["g_xg_z"]) >= 1.8 and row.get("xg_shots", row["shots"]) >= 20:
         hot = row["g_xg"] > 0
         out.append(Insight(
             f"player.{row['id']}.luck", "finishing",
-            f"{row['goals']} goals from {f1(row['xg'])} xG ({signed(row['g_xg'])}): {'overperforming' if hot else 'underperforming'} his chances.",
+            f"{row.get('xg_goals', row['goals'])} goals from {f1(row['xg'])} xG ({signed(row['g_xg'])}): {'overperforming' if hot else 'underperforming'} his chances.",
             "Based on season totals; open the shot map for the penalty-free picture.", tone="warning" if hot else "positive",
             score=clamp_score(42 + 12 * min(abs(row["g_xg_z"]), 3.5)), confidence="medium",
-            evidence=[ev("Goals", row["goals"]), ev("xG", f1(row["xg"])), ev("z", signed(row["g_xg_z"], 1))], entities=ent, link=link))
+            evidence=[ev("Goals", row.get("xg_goals", row["goals"])), ev("xG", f1(row["xg"])), ev("z", signed(row["g_xg_z"], 1))], entities=ent, link=link))
 
     # -- age in context
     age = sure_age(row)
@@ -182,7 +182,7 @@ def player_insights(row: dict, *, finishing: dict | None = None, career: Sequenc
                     evidence=[ev("Previous", f2(prev[key])), ev("Latest", f2(cur[key]))], entities=ent, link=link))
 
     # -- team role
-    if team_context and team_context.get("chain_share", 0) >= 0.45:
+    if team_context and (team_context.get("chain_share") or 0) >= 0.45:
         out.append(Insight(
             f"player.{row['id']}.central", "squad",
             f"Involved in {round(100 * team_context['chain_share'])}% of {team_context['team']}'s attacking chances (xGChain share).", "",
@@ -220,27 +220,28 @@ def scouting_highlights(rows: Sequence[dict], *, limit_each: int = 3) -> list[In
         add(Insight(
             f"scout.young.{r['id']}", "youth",
             f"{r['name']} ({r['team']}), {r['age']}: top {max(1, round(100 - r['output']))}% of {WORDS[r['group']]} on output.",
-            f"{f2(r['contrib90'])} npxG + xA per 90 over {r['minutes']} minutes.", tone="positive", score=clamp_score(60 + 0.4 * (r["output"] - 65)),
+            f"{f2(r['contrib90'])} npxG + xA per 90 over {r.get('xg_minutes', r['minutes'])} minutes.", tone="positive", score=clamp_score(60 + 0.4 * (r["output"] - 65)),
             confidence=confidence_from_minutes(r["minutes"]), evidence=[ev("Age", r["age"]), ev("Role score", f1(r["output"])), ev("Min", r["minutes"])],
             entities=[{"type": "player", "id": r["id"], "name": r["name"]}], link=player_link(r["id"])))
 
-    hot = sorted((r for r in pool if r["shots"] >= 30 and r["g_xg_z"] >= 1.8), key=lambda r: -r["g_xg_z"])
+    shooters = [r for r in pool if r["g_xg_z"] is not None and r.get("xg_shots", r["shots"]) >= 30]
+    hot = sorted((r for r in shooters if r["g_xg_z"] >= 1.8), key=lambda r: -r["g_xg_z"])
     for r in hot[:limit_each]:
         add(Insight(
             f"scout.hot.{r['id']}", "hot",
-            f"{r['name']} ({r['team']}) has {r['goals']} goals from {f1(r['xg'])} xG: expect a slowdown.",
-            f"{signed(r['g_xg'])} over expectation on {r['shots']} shots.", tone="warning", score=clamp_score(46 + 12 * min(r["g_xg_z"], 3.5)),
-            confidence="medium", evidence=[ev("Goals", r["goals"]), ev("xG", f1(r["xg"])), ev("z", signed(r["g_xg_z"], 1))],
+            f"{r['name']} ({r['team']}) has {r.get('xg_goals', r['goals'])} goals from {f1(r['xg'])} xG: expect a slowdown.",
+            f"{signed(r['g_xg'])} over expectation on {r.get('xg_shots', r['shots'])} shots.", tone="warning", score=clamp_score(46 + 12 * min(r["g_xg_z"], 3.5)),
+            confidence="medium", evidence=[ev("Goals", r.get("xg_goals", r["goals"])), ev("xG", f1(r["xg"])), ev("z", signed(r["g_xg_z"], 1))],
             entities=[{"type": "player", "id": r["id"], "name": r["name"]}], link=player_link(r["id"])))
 
-    cold = sorted((r for r in pool if r["shots"] >= 30 and r["g_xg_z"] <= -1.8), key=lambda r: r["g_xg_z"])
+    cold = sorted((r for r in shooters if r["g_xg_z"] <= -1.8), key=lambda r: r["g_xg_z"])
     for r in cold[:limit_each]:
         add(Insight(
             f"scout.cold.{r['id']}", "cold",
-            f"{r['name']} ({r['team']}) has only {r['goals']} goals from {f1(r['xg'])} xG: the chances are there.",
+            f"{r['name']} ({r['team']}) has only {r.get('xg_goals', r['goals'])} goals from {f1(r['xg'])} xG: the chances are there.",
             f"{signed(r['g_xg'])} against expectation on {r['shots']} shots; a rebound is likelier than not.", tone="positive",
             score=clamp_score(44 + 12 * min(abs(r["g_xg_z"]), 3.5)), confidence="medium",
-            evidence=[ev("Goals", r["goals"]), ev("xG", f1(r["xg"])), ev("z", signed(r["g_xg_z"], 1))],
+            evidence=[ev("Goals", r.get("xg_goals", r["goals"])), ev("xG", f1(r["xg"])), ev("z", signed(r["g_xg_z"], 1))],
             entities=[{"type": "player", "id": r["id"], "name": r["name"]}], link=player_link(r["id"])))
 
     gems = sorted((r for r in pool if r["minutes_share"] < 0.5 and (r.get("output") or 0) >= 78 and r["minutes"] >= 270), key=lambda r: -(r["output"] or 0))
