@@ -51,7 +51,11 @@ function PlayersView({ d, ids, remove, scope, colors }) {
   const players = d.players;
   // the radar's axes: every measure at least one of them is ranked on (event measures only when the event data has them)
   const axes = [...d.metrics, ...(d.event_metrics || [])].filter((m) => m.pct.some((v) => v != null));
-  const dots = d.metrics.map((m) => ({ key: m.key, label: m.short || m.label, values: m.values, pct: m.pct, best: m.best, format: (v) => (v == null ? "–" : metricValue({ unit: m.key === "output" ? "count" : undefined, decimals: m.decimals }, v)) }));
+  // without xG nobody has a role score: the one made from everything else stands in, for all of them or for none
+  const noXg = players.every((p) => p.output == null);
+  const score = (p) => (noXg ? p.score_full : p.output);
+  const known = (m) => m.values.some((v) => v != null);
+  const dots = d.metrics.filter(known).map((m) => ({ key: m.key, label: m.short || m.label, values: m.values, pct: m.pct, best: m.best, format: (v) => (v == null ? "–" : metricValue({ unit: m.key === "output" ? "count" : undefined, decimals: m.decimals }, v)) }));
   // optional event data: shown only when at least two of the players have some
   const eventDots = (d.event_metrics || []).map((m) => ({ key: m.key, label: m.short || m.label, values: m.values, pct: m.pct, best: m.best, format: (v) => (v == null ? "–" : metricValue({ unit: m.unit, decimals: m.decimals }, v)) }));
   const noEvents = players.filter((p) => !p.ev_minutes).map((p) => p.name);
@@ -59,14 +63,15 @@ function PlayersView({ d, ids, remove, scope, colors }) {
     { key: "minutes", label: "Minutes", get: (p) => p.minutes }, { key: "goals", label: "Goals", get: (p) => p.goals },
     { key: "xg", label: "xG", get: (p) => nf(p.xg, 1) }, { key: "g_xg", label: "Goals − xG", get: (p) => signed(p.g_xg, 1) },
     { key: "assists", label: "Assists", get: (p) => p.assists }, { key: "shots", label: "Shots", get: (p) => p.shots },
-  ];
+  ].filter((r) => !["xg", "g_xg"].includes(r.key) || players.some((p) => p.xg != null));
   return html`<div class="stack">
+    <${DataNotices} scope=${d.scope} />
     <div class="compare-heads" style=${{ "--n": players.length }}>
       ${players.map((p, i) => html`<div class="cmp-head" key=${p.id}>
         <div class="row between top"><span class="cmp-dot" style=${{ background: colors[i] }}></span><button type="button" class="star" aria-label=${`Remove ${p.name}`} onClick=${() => remove(p.id)}><${Icon} name="x" /></button></div>
         <a class="cmp-name" href=${playerHref(p.id, { league: p.league, season: scope.season })}>${p.name}</a>
         <div class="muted small">${p.team} · ${POS_LABEL[p.group]}${p.age != null ? ` · ${p.age}` : ""}</div>
-        <div class="row" style=${{ gap: "10px", marginTop: "6px" }}><div class="cmp-score figure">${p.output != null ? Math.round(p.output) : "–"}</div><span class="xsmall muted">role score<br />${p.pool_n} peers</span></div>
+        <div class="row" style=${{ gap: "10px", marginTop: "6px" }}><div class="cmp-score figure">${score(p) != null ? Math.round(score(p)) : "–"}</div><span class="xsmall muted">${noXg ? "all-data score" : "role score"}<br />${p.pool_n} peers</span></div>
         <div class="row wrap" style=${{ gap: "6px" }}>${(p.tags || []).slice(0, 2).map((t) => html`<span class="tag" key=${t.key} title=${t.why}>${t.label}</span>`)}</div>
       </div>`)}
     </div>
@@ -160,7 +165,7 @@ function TeamsView({ d, colors }) {
       ${[a, b].map((t, i) => html`<${Card} key=${t.team}>
         <div class="row" style=${{ gap: "14px" }}><${Crest} team=${t.team} short=${t.short} size=${46} />
           <div class="stack" style=${{ "--gap": "4px" }}><a class="cmp-name" href=${teamHref(t.team)}>${t.team}</a>
-            <span class="muted small">${ordinal(t.row.rank)} · ${t.row.pts} pts · ${ordinal(t.row.rank_xpts)} on expected points</span></div>
+            <span class="muted small">${ordinal(t.row.rank)} · ${t.row.pts} pts${t.row.rank_xpts != null ? ` · ${ordinal(t.row.rank_xpts)} on expected points${t.row.xg_played < t.row.played ? ` after ${t.row.xg_played}` : ""}` : ""}</span></div>
           <span class="cmp-dot" style=${{ background: colors[i], marginLeft: "auto" }}></span></div>
       </${Card}>`)}
     </div>
@@ -170,19 +175,19 @@ function TeamsView({ d, colors }) {
     </${Card}>
     <${StyleCompare} a=${a} b=${b} scope=${d.scope} colors=${colors} />
     <div class="grid cols-2 fill">
-      <${Card} title="Net chances through the season" sub="Running total of xG minus xGA, match by match.">
+      ${idx.length ? html`<${Card} title="Net chances through the season" sub="Running total of xG minus xGA, match by match.">
         <${LineChart} x=${idx} series=${[{ key: "a", label: a.team, values: cum(d.xgd_by_match.a), color: colors[0], endLabel: a.short }, { key: "b", label: b.team, values: cum(d.xgd_by_match.b), color: colors[1], endLabel: b.short }]}
           height=${280} yFormat=${(v) => signed(v, 0)} xLabel="Match" zeroLine tooltipTitle=${(i) => `After match ${idx[i]}`} tooltipFormat=${(v) => signed(v, 1)} />
-      </${Card}>
+      </${Card}>` : null}
       <${Card} flush title="The numbers">
-        <${DataTable} columns=${cols} rows=${d.metrics.map((m) => ({ ...m, key: m.key }))} rowKey=${(r) => r.key} dense caption="Team comparison" />
+        <${DataTable} columns=${cols} rows=${d.metrics.filter((m) => m.a != null || m.b != null)} rowKey=${(r) => r.key} dense caption="Team comparison" />
       </${Card}>
     </div>
     ${d.meetings?.length ? html`<${Card} title="Head to head this season">
       <div class="stack" style=${{ "--gap": "10px" }}>${d.meetings.map((m) => html`<a class="row between meeting" key=${m.id} href=${matchHref(m.id)}>
         <span class="muted small num">${dateShort(m.date)}</span>
         <span><b>${m.home}</b> ${m.played ? html`<b class="num">${m.hg}–${m.ag}</b>` : "v"} <b>${m.away}</b></span>
-        <span class="muted small num">${m.played ? `xG ${nf(m.hxg, 1)}–${nf(m.axg, 1)}` : ""}</span>
+        <span class="muted small num">${m.played && m.hxg != null ? `xG ${nf(m.hxg, 1)}–${nf(m.axg, 1)}` : ""}</span>
       </a>`)}</div>
     </${Card}>` : null}
   </div>`;

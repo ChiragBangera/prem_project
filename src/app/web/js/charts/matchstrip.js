@@ -13,16 +13,17 @@ function Marker({ result, x, y, active }) {
   return html`<rect x=${x - r + 0.6} y=${y - r + 0.6} width=${(r - 0.6) * 2} height=${(r - 0.6) * 2} rx="1.5" class=${"res l" + (active ? " on" : "")} />`;
 }
 
-export function MatchStrip({ matches, height = 244, onOpen }) {
+/** ``goals`` draws the goal difference instead: a season that has no xG. */
+export function MatchStrip({ matches, height = 244, onOpen, goals = false }) {
   const [hover, setHover] = useState(null);
-  const diffs = matches.map((m) => m.xg - m.xga);
+  const diffs = matches.map((m) => (goals ? m.gf - m.ga : m.xg - m.xga));
   const [lo, hi] = niceExtent(Math.min(-0.5, ...diffs) * 1.05, Math.max(0.5, ...diffs) * 1.05, 4);
   const cols = [
     { key: "n", label: "MW", render: (m) => m.n }, { key: "opp", label: "Opponent", render: (m) => `${m.venue === "h" ? "vs" : "at"} ${m.opponent}` },
-    { key: "score", label: "Result", num: true, render: (m) => `${WORD[m.result]} ${m.gf}–${m.ga}` }, { key: "xg", label: "xG–xGA", num: true, render: (m) => `${nf(m.xg, 2)}–${nf(m.xga, 2)}` },
-    { key: "d", label: "Chance difference", num: true, render: (m) => signed(m.xg - m.xga, 2) },
+    { key: "score", label: "Result", num: true, render: (m) => `${WORD[m.result]} ${m.gf}–${m.ga}` }, ...(goals ? [] : [{ key: "xg", label: "xG–xGA", num: true, render: (m) => `${nf(m.xg, 2)}–${nf(m.xga, 2)}` },
+    { key: "d", label: "Chance difference", num: true, render: (m) => signed(m.xg - m.xga, 2) }]),
   ];
-  return html`<${Frame} height=${height} label="Chance difference and result in every match" margin=${{ top: 26, right: 12, bottom: 40, left: 40 }} onLeave=${() => { setHover(null); tooltip.hide(); }} after=${html`<${ChartTable} columns=${cols} rows=${matches} />`}>
+  return html`<${Frame} height=${height} label=${goals ? "Goal difference in every match" : "Chance difference and result in every match"} margin=${{ top: 26, right: 12, bottom: 40, left: 40 }} onLeave=${() => { setHover(null); tooltip.hide(); }} after=${html`<${ChartTable} columns=${cols} rows=${matches} />`}>
     ${({ iw, ih }) => {
       const keys = matches.map((_, i) => i);
       const sx = scaleBand(keys, [0, iw], 0.28);
@@ -54,9 +55,9 @@ export function MatchStrip({ matches, height = 244, onOpen }) {
               <div class="tt-title">${m.venue === "h" ? "vs" : "at"} ${m.opponent}</div>
               <div class="tt-sub">Matchweek ${m.n} · ${dateShort(m.date)}</div>
               <div class="tt-row"><span class="k">${WORD[m.result]}</span><span class="v">${m.gf}–${m.ga}</span></div>
-              <div class="tt-row"><span class="k">xG</span><span class="v">${nf(m.xg, 2)}–${nf(m.xga, 2)}</span></div>
+              ${goals ? null : html`<div class="tt-row"><span class="k">xG</span><span class="v">${nf(m.xg, 2)}–${nf(m.xga, 2)}</span></div>
               <div class="tt-row"><span class="k">Chance difference</span><span class="v">${signed(m.xg - m.xga, 2)}</span></div>
-              <div class="tt-row"><span class="k">Points vs expected</span><span class="v">${m.pts} vs ${nf(m.xpts, 1)}</span></div>
+              <div class="tt-row"><span class="k">Points vs expected</span><span class="v">${m.pts} vs ${nf(m.xpts, 1)}</span></div>`}
             </div>`);
           }}
           onClick=${() => hover != null && onOpen && onOpen(matches[hover])} style=${{ cursor: onOpen ? "pointer" : "default" }} />

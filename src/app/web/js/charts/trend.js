@@ -135,7 +135,7 @@ export function MatchTrendChart({ matches, series, def, band, colorBy = "opp", s
           const base = zero ? y(0) : ih;
           const bw = Math.min(26, Math.max(4, step * 0.64));
           const idx = matches.map((_, i) => i);
-          const season = lastValue(series.c), recent = lastValue(series.r);
+          const season = lastValue(series.c), recent = isNum(series.r[series.r.length - 1]) ? lastValue(series.r) : null;   // no figure at the end of the line when it stopped earlier
           const ends = [show.season && season && { ...season, color: LINE.season, y: y(season.v) }, show.form && recent && { ...recent, color: LINE.form, y: y(recent.v) }].filter(Boolean);
           if (ends.length === 2 && Math.abs(ends[0].y - ends[1].y) < 13) { const upper = ends[0].y <= ends[1].y ? 0 : 1; ends[upper].y -= 7; ends[1 - upper].y += 7; }
           return html`<g>

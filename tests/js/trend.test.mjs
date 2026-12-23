@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { axisRange, changes, deltaText, isFlat, isZeroBased, metricBounds, opponentLine, quickPicks, readTrend, reliability, resultText, strength, versus } from "../../src/app/web/js/lib/trend.js";
+import { axisRange, behind, changes, deltaText, isFlat, isZeroBased, metricBounds, opponentLine, quickPicks, readTrend, reliability, resultText, strength, versus } from "../../src/app/web/js/lib/trend.js";
 
 const RATE = { key: "shots90", label: "Shots per 90", short: "Shots/90", unit: "per90", decimals: 1, hib: true, shape: "rate" };
 const FOULS = { ...RATE, key: "fouls90", label: "Fouls per 90", hib: false };
@@ -170,4 +170,13 @@ test("the quick picks are the metrics that define his role, as far as the trend 
   assert.deepEqual(quickPicks(cat, "GK", have, [...have]), ["saves", "save_pct"]);                              // no list for goalkeepers: their own group
   assert.deepEqual(quickPicks(cat, "ATT", new Set(["a", "b"]), ["a", "b"]), ["a", "b"]);                         // nothing known: the first metrics there are
   assert.deepEqual(quickPicks(null, "MID", have, ["xa90"]), ["xa90"]);
+});
+
+test("a measure built on xG is judged by the matches that have it, and has no recent form once one of them has none", () => {
+  const splits = { tier: { top: { matches: 5, minutes: 450, xg_matches: 1, xg_minutes: 90, v: { shots90: 1 } }, bottom: { matches: 5, minutes: 450, xg_matches: 4, xg_minutes: 360, v: { shots90: 3 } } } };
+  const p = payloadOf(Array.from({ length: 12 }, () => [2, "mid"]), { splits });
+  assert.ok(readTrend(p, "shots90", RATE).some((r) => r.kind === "opponents"));                          // a count: every match stands behind it
+  const s = p.series.shots90, onXg = { ...p, series: { shots90: { ...s, xg: true, r: [...s.r.slice(0, -1), null] } } };
+  assert.deepEqual(readTrend(onXg, "shots90", RATE).map((r) => r.kind), ["extremes"]);                   // one match with xG against the top is not a comparison
+  assert.deepEqual([behind(splits.tier.top, onXg.series.shots90).matches, behind(splits.tier.top, s).matches], [1, 5]);
 });

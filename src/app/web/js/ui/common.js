@@ -2,11 +2,12 @@
 import { html, useEffect, useLayoutEffect, useRef, useState, Component } from "../lib/html.js";
 import { Icon } from "../lib/icons.js";
 import { href } from "../lib/router.js";
-import { cls, hueOf, initials, nf, signed } from "../lib/format.js";
+import { cls, dateShort, hueOf, initials, nf, plural, signed } from "../lib/format.js";
 import { tooltip } from "../lib/tooltip.js";
 import { helpFor } from "../lib/help.js";
 import { api, invalidate } from "../lib/api.js";
 import { favouritesStore, shortlistStore, useStore } from "../lib/store.js";
+import { SourceDown, sourceIsDown } from "./sourcedown.js";
 
 // ------------------------------------------------------------------ links
 
@@ -260,18 +261,30 @@ export function Notice({ tone, icon = "info", children }) {
   return html`<div class=${cls("notice", tone)} role=${tone === "crit" ? "alert" : "status"}><${Icon} name=${icon} size="sm" /><div>${children}</div></div>`;
 }
 
+/** What a season completed from WhoScored rests on: every result, and how much of it has xG. */
+export function CoverageNotice({ c }) {
+  const unread = c.added - c.added_stored;
+  const waiting = unread > 0 ? ` ${plural(unread, "of the latest matches has", "of the latest matches have")} only the score so far.` : "";
+  const link = html`<a class="link" href=${href("/data")}>Data status</a>`;
+  if (c.combined === false) return html`<${Notice} icon="info">These numbers are Understat's and go up to ${dateShort(c.xg_as_of)}. WhoScored has ${plural(c.newer, "newer result")}, to ${dateShort(c.as_of)}: see the <a class="link" href=${href("/league")}>League table</a> and <a class="link" href=${href("/matches")}>Matches</a>. They are counted here once Understat publishes them. ${link}</${Notice}>`;
+  if (!c.with_xg) return html`<${Notice} icon="info">Understat cannot be read, so this season comes from WhoScored: ${c.results} results to ${dateShort(c.as_of)}, with goals, assists, shots, passing and defending. xG and what is built on it are blank, not zero.${waiting} ${link}</${Notice}>`;
+  return html`<${Notice} icon="info">Up to date from WhoScored: ${c.results} results to ${dateShort(c.as_of)}. Understat, the only source of xG, stops at ${dateShort(c.xg_as_of)}, so every xG number covers the first ${c.with_xg} matches only.${waiting} ${link}</${Notice}>`;
+}
+
 /** Renders data-source caveats that every page must be honest about. */
 export function DataNotices({ scope, meta, extra = [] }) {
   const notes = [];
   if (scope?.note) notes.push(html`<${Notice} key="note" icon="info">${scope.note}</${Notice}>`);
-  if (meta?.stale) notes.push(html`<${Notice} key="stale" tone="warn" icon="alert">Showing saved data. ${meta.error ? `Refresh failed: ${meta.error}` : "The last refresh did not complete."} <a class="link" href=${href("/data")}>Data status</a></${Notice}>`);
+  // a season WhoScored has completed is not "saved data": say what is current and what waits for Understat
+  if (scope?.coverage) notes.push(html`<${CoverageNotice} key="coverage" c=${scope.coverage} />`);
+  else if (meta?.stale) notes.push(html`<${Notice} key="stale" tone="warn" icon="alert">Showing saved data. ${meta.error ? `Refresh failed: ${meta.error}` : "The last refresh did not complete."} <a class="link" href=${href("/data")}>Data status</a></${Notice}>`);
   extra.filter(Boolean).forEach((t, i) => notes.push(html`<${Notice} key=${"x" + i} icon="info">${t}</${Notice}>`));
   return notes.length ? html`<div class="stack" style=${{ "--gap": "8px" }}>${notes}</div>` : null;
 }
 
 /** Wraps a useApi() result: first-load skeleton, error with retry, and a dimmed re-fetch. */
 export function Async({ q, children, skeleton }) {
-  if (q.error && !q.data) return html`<${ErrorState} error=${q.error} onRetry=${q.reload} />`;
+  if (q.error && !q.data) return sourceIsDown(q.error) ? html`<${SourceDown} error=${q.error} onRetry=${q.reload} />` : html`<${ErrorState} error=${q.error} onRetry=${q.reload} />`;
   if (!q.data) return skeleton || html`<${PageSkeleton} />`;
   return html`<div class=${cls("stack", "fade-in", q.refetching && "is-refetching")} style=${{ "--gap": "24px" }}>
     ${q.error ? html`<${Notice} tone="warn" icon="alert">Could not refresh: ${q.error.message}</${Notice}>` : null}

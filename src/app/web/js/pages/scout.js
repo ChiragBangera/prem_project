@@ -28,7 +28,6 @@ function SmallSampleNote({ model }) {
   const top = sorted.slice(0, 10);
   const thin = top.filter((r) => r.in_pool === false).length;
   if (thin < 3) return null;
-  const pool = model.ctx.groupSizes ? null : null;
   return html`<${Notice} tone="warn" icon="alert">${thin} of the first ${top.length} have played very little, so their ${def.short} is not steady (a few minutes can swing any rate). Nothing is hidden. <button type="button" class="linklike" onClick=${() => patchFilters({ minutes: 450 })}>Only players with 450+ minutes</button></${Notice}>`;
 }
 
@@ -74,7 +73,7 @@ function ScoutView({ d, scope, meta, catalog, query, active }) {
       <${Button} size="sm" class="dk-railtoggle" icon="filter" onClick=${() => setRailOpen(!railOpen)}>${railOpen ? "Hide filters" : `Filters${chips.length ? ` (${chips.length})` : ""}`}</${Button}></div></div>`;
 
   return html`
-    <${DataNotices} scope=${{ note: d.scope.notes?.[0] }} meta=${d.meta} />
+    <${DataNotices} scope=${{ note: d.scope.notes?.[0], coverage: d.scope.coverage }} meta=${d.meta} />
     ${agesPct < 0.6 || enr.rosters?.running ? html`<${Notice} icon="clock">Ages are known for ${cov.ages_known} of ${cov.players} players${enr.rosters?.running ? " (fetching club squad lists now: exact birthdates arrive in a minute or so)" : enr.ages.running ? ` (looking up ${enr.ages.done} of ${enr.ages.total} more on Wikidata now)` : ""}. A player with no known age is never matched by an age filter.</${Notice}>` : null}
     <${Coverage} d=${d} ctx=${ctx} />
     <div class=${cls("desk", "full", peeked && "peeking", railOpen && "rail-open")}>

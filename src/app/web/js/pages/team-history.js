@@ -58,8 +58,8 @@ function SeasonTable({ seasons, viewing, colorOf, league }) {
       : html`<span class="muted">${r.reason}</span>`) },
     { key: "played", label: "P", num: true, sortable: false, title: "Matches played", render: (r) => blank(r, r.played) },
     { key: "pts", label: "Pts", num: true, sortable: false, render: (r) => blank(r, html`<b>${r.pts}</b>`) },
-    { key: "xpts", label: "xPts", num: true, sortable: false, title: "Expected points: what the chances created and allowed were worth", render: (r) => blank(r, nf(r.xpts, 1)) },
-    { key: "gap", label: "Pts – xPts", num: true, sortable: false, title: "Blue: more points than the chances earned (often luck). Orange: fewer.", render: (r) => blank(r, html`<${Delta} value=${r.pts - r.xpts} digits=${1} />`) },
+    { key: "xpts", label: "xPts", num: true, sortable: false, title: "Expected points: what the chances created and allowed were worth", render: (r) => blank(r, html`${nf(r.xpts, 1)}${r.xg_played > 0 && r.xg_played < r.played ? html`<span class="muted small" title="Understat has published this many of the matches"> in ${r.xg_played}</span>` : null}`) },
+    { key: "gap", label: "Pts – xPts", num: true, sortable: false, title: "Blue: more points than the chances earned (often luck). Orange: fewer.", render: (r) => blank(r, html`<${Delta} value=${r.xpts_gap} digits=${1} />`) },
     { key: "gd", label: "GD", num: true, sortable: false, title: "Goal difference", render: (r) => blank(r, signed(r.gd, 0)) },
     { key: "xgd", label: "xGD", num: true, sortable: false, title: "Expected goal difference: chances created minus chances allowed", render: (r) => blank(r, html`<${Delta} value=${r.xgd} digits=${1} />`) },
   ];
