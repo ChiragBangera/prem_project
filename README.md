@@ -117,11 +117,11 @@ On Windows (Command Prompt or PowerShell):
 
 ```bat
 py -3.14 -m venv .venv
-.venv\Scripts\pip install -e ".[events]"
+.venv\Scripts\python -m pip install -e ".[events]"
 .venv\Scripts\prem serve
 ```
 
-If you have another of those Python versions, write it in place of 3.14 (on a Mac whose `python3` is 3.15, write `python3.14`). Write `.venv/bin/prem` (Windows: `.venv\Scripts\prem`) wherever this page says `uv run prem`. To update, run `git pull` and then `.venv/bin/pip install -e ".[events]"` again. On Debian and Ubuntu, `python3 -m venv` may ask you to run `sudo apt install python3-venv` first.
+If you have another of those Python versions, write it in place of 3.14 (on a Mac whose `python3` is 3.15, write `python3.14`). Write `.venv/bin/prem` (Windows: `.venv\Scripts\prem`) wherever this page says `uv run prem`. To update, run `git pull` and then the `pip install` line again. On Debian and Ubuntu, `python3 -m venv` may ask you to run `sudo apt install python3-venv` first.
 
 #### Docker
 
