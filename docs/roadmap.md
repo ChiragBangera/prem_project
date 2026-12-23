@@ -396,15 +396,41 @@ settled) and asked for "Update now" to be closed.
 1. A full cycle with Understat back (still down on 2026-11-12): league tables, the 37 match pages still missing, xG joined onto the
    newer event matches, and the 19 "from WhoScored" cards turning into normal ones.
 2. The first event run after a real Brave or Chrome update.
-3. Settled (owner, 2026-11-12): the league table, team form and player totals stay Understat's and stop where Understat stops; only
-   the Matches page and the match page know the newer results. Do not mix WhoScored results into the table.
+3. ~~Settled (owner, 2026-11-12): the league table, team form and player totals stay Understat's and stop where Understat stops.~~
+   Replaced by the owner on 2026-12-23: see section J.
 
 Settled: event data is on for the Premier League and Serie A only; La Liga, Bundesliga and Ligue 1 are off on purpose (owner,
 2026-11-12). Do not switch them on or raise it again.
 
+### J. A live user, no limits, and Understat down (asked 2026-12-23)
+
+The owner: someone else uses the app now; take WhoScored's limits away and make every source but Sofascore work without trouble; above
+all "the data is updating right and rendering right". Status: **built.**
+
+What was wrong: a new install showed errors on every page and never started WhoScored, because everything waited for an Understat table;
+the fetcher rested three hours between batches and stopped at a daily limit; WhoScored's match list was not stored or refreshed; a source
+that was down was asked again for every page; matchday reads were timed from kickoffs Understat had frozen.
+
+What changed:
+- **No daily limits** unless a person sets one on the Data page. The pace stays (about 25 s a match, a minute between runs of 60), the
+  newest missing matches first. A failing Understat no longer holds up WhoScored.
+- **WhoScored's match list is stored** (`events/matchlist.py`), and `workbench/fill.py` builds a season from it where Understat gave none.
+  xG is blank there, never zero or estimated. A finished match shows its score before its page is read.
+- **The launchers install the packages that read WhoScored**, once (`PREM_NO_EVENTS=1` skips it).
+- Leagues without event data get their match list only, and only when Understat's table is over 36 hours old. Their event data stays off.
+- Also put right: one kick-off time (local) and one possession figure on the match page; the trend's recent-form line stops where xG does;
+  player comparison and Finishing work without xG.
+
+**Settled (owner, 2026-12-23), replacing the rule of 2026-11-12:** while Understat is behind, WhoScored's newer matches count everywhere
+(Team, Teams, Scout, Player, Compare, as the League table and the Briefing already did), each match once, xG over the matches that have
+it. `PREM_COMBINE_SOURCES=0` keeps Understat's totals its own.
+
+**Not proven here:** the Windows launcher step and `tools/e2e.mjs` (CI runs both); a full cycle with Understat back.
+
 ### H. Not possible: say it plainly
 
-**Done 2026-11-11** (Guide card, Dictionary source limits, `docs/data.md`).
+**Done 2026-11-11** (Guide card, Dictionary source limits, `docs/data.md`). **Superseded 2026-11-17:** running data now comes from
+Sofascore, with its consent (`src/app/running/`, `docs/data.md` "Running data"). The Guide card was rewritten; carries stay an estimate.
 
 Add to the Guide and the Dictionary: distance covered, sprints and high-intensity runs are not in the app because no free source
 publishes tracking data; carries are the nearest thing and are an estimate.

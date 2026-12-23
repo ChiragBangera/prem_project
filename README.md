@@ -46,8 +46,10 @@ No Git? Click the green **Code** button at the top of this page, then **Download
 ### 3. Install it (once)
 
 ```bash
-uv sync
+uv sync --extra events
 ```
+
+This includes the packages that read WhoScored, the app's second source: results, line-ups, passing and defending, and the season itself when Understat is down. That part needs **Google Chrome, Chromium or Brave** on your computer (Microsoft Edge does not work for it). Without one of them the app runs on Understat alone.
 
 ### 4. Start it
 
@@ -82,7 +84,7 @@ A terminal window opens and stays open while the app runs; closing it, or pressi
 
 - **Stop:** close the terminal window, or press `Ctrl`+`C` in it.
 - **Start again:** step 4, or the icon. Nothing needs installing again.
-- **Update:** the icon does it for you: each time it starts, it first gets what is new from GitHub and says what changed (offline, it just starts the version you have). Without the icon: inside `prem_project`, run `git pull` and then `uv sync` (`uv sync --extra events` if you use event data). Your data is kept either way. If you downloaded the ZIP, download it again and move your `.prem-data` folder into the new one.
+- **Update:** the icon does it for you: each time it starts, it first gets what is new from GitHub and says what changed (offline, it just starts the version you have). Without the icon: inside `prem_project`, run `git pull` and then `uv sync --extra events`. Your data is kept either way. If you downloaded the ZIP, download it again and move your `.prem-data` folder into the new one.
 - **Your data** is in the `.prem-data` folder inside `prem_project`. To remove Prem Lab, delete the `prem_project` folder.
 
 ### If something goes wrong
@@ -91,6 +93,7 @@ A terminal window opens and stays open while the app runs; closing it, or pressi
 | --- | --- |
 | `uv` is "not found" or "not recognized" | Open a **new** terminal after installing it. |
 | `Prem Lab could not start: port 8000 is probably in use` | Prem Lab may already be running: open `http://127.0.0.1:8000`. Otherwise use another port: `uv run prem serve --port 8001`. |
+| "Understat cannot be read right now" | Understat, the source of xG, does not answer. Press **Use WhoScored**: fixtures and results arrive within minutes, and players, passing and defending fill in match by match while the app is open. Only xG stays blank until Understat is back. |
 | Pages are empty, or something does not load | The data comes from public websites that can be slow or change. Run `uv run prem doctor`: it says which step failed. The app keeps what it already stored and tries again later. |
 | The browser did not open | Open the address the terminal printed, `http://127.0.0.1:8000/`. |
 | Double-clicking the icon does nothing | Run step 4 in a terminal instead. It does the same, and any message stays on the screen. |
@@ -106,7 +109,7 @@ You need Python 3.11 or newer (check with `python3 --version`; on Windows `py --
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e .
+.venv/bin/pip install -e ".[events]"
 .venv/bin/prem serve
 ```
 
@@ -114,11 +117,11 @@ On Windows (Command Prompt or PowerShell):
 
 ```bat
 py -m venv .venv
-.venv\Scripts\pip install -e .
+.venv\Scripts\pip install -e ".[events]"
 .venv\Scripts\prem serve
 ```
 
-Write `.venv/bin/prem` (Windows: `.venv\Scripts\prem`) wherever this page says `uv run prem`. To update, run `git pull` and then `.venv/bin/pip install -e .` again. On Debian and Ubuntu, `python3 -m venv` may ask you to run `sudo apt install python3-venv` first.
+Write `.venv/bin/prem` (Windows: `.venv\Scripts\prem`) wherever this page says `uv run prem`. To update, run `git pull` and then `.venv/bin/pip install -e ".[events]"` again. On Debian and Ubuntu, `python3 -m venv` may ask you to run `sudo apt install python3-venv` first.
 
 #### Docker
 
@@ -135,7 +138,7 @@ Then open `http://127.0.0.1:8000` yourself (Docker cannot open your browser). Ad
 
 #### Event data
 
-By default the app knows shots and expected goals, which is what Understat records. A second, optional source adds every pass, duel, tackle and carry: the passing and defending numbers, possession, pressing and the pitch maps. It needs **Google Chrome, Chromium or Brave** on your computer (Microsoft Edge, although it comes with Windows, does not work for this) and the extra packages: run `uv sync --extra events`, then switch event data on from the app's Data page. It is fetched a little each day (40 matches by default, changeable on the Data page, where you can also pause it, retry a match or link a player by hand) and is for personal use only. When you update, run `uv sync --extra events` instead of `uv sync`, or the extra packages are removed again. See [docs/data.md](docs/data.md#event-data-optional-passes-duels-tackles-carries-and-maps) for more.
+Understat records shots and expected goals. WhoScored adds every pass, duel, tackle and carry: the passing and defending numbers, possession, pressing and the pitch maps. It also keeps results, tables and totals up to date while Understat is down. Switch it on from the app's Data page (or with **Use WhoScored**, when a page offers it). It needs **Google Chrome, Chromium or Brave** (Microsoft Edge, although it comes with Windows, does not work for this) and the extra packages from step 3. There is no daily limit: a match takes about 25 seconds, so a season is complete after a few hours with the app open, and the current matches come first. On the Data page you can pause it, set a limit, retry a match or link a player by hand. It is for personal use only. A plain `uv sync` removes the extra packages again, so use `uv sync --extra events` when you update. See [docs/data.md](docs/data.md#event-data-optional-passes-duels-tackles-carries-and-maps) for more.
 
 </details>
 
