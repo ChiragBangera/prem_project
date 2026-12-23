@@ -168,6 +168,7 @@ jobs:
           git -C "$root\dev" push -q "$root\origin.git" main
           $env:PREM_NO_OPEN = "1"
           $env:PREM_PORT = "8768"
+          $env:PREM_NO_EVENTS = "1"   # the packages that read WhoScored have their own check below
           $first = cmd.exe /c "call `"$root\user\tools\prem-lab.bat`" & set PREM_LAUNCHER_UPDATED" 2>&1 | Out-String
           Write-Host $first
           if ($first -cnotmatch "Updated\. What is new" -or $first -notmatch "feat: the update") { throw "the launcher did not take the update" }
@@ -182,6 +183,37 @@ jobs:
           if ($third -notmatch "have been changed here" -or $third -notmatch "NEW LAUNCHER RUNNING") { throw "local changes should stop the update, not the start: $third" }
           Write-Host "the launcher updates, restarts as the new version, and leaves a changed copy alone"
           $global:LASTEXITCODE = 0   # "set" of a missing variable fails on purpose above
+      - name: The launcher gets the packages that read WhoScored, once
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PREM_DATA_DIR = Join-Path $env:RUNNER_TEMP "prem-events"
+          $env:PREM_NO_OPEN = "1"
+          $env:PREM_PORT = "8769"
+          $env:PREM_NO_UPDATE = "1"
+          $out = Join-Path $env:RUNNER_TEMP "events.out"
+          $err = Join-Path $env:RUNNER_TEMP "events.err"
+          foreach ($round in 1..2) {
+            $launcher = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "tools\prem-lab.bat", "--offline" -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            try {
+              $up = $false
+              foreach ($i in 1..300) {
+                try { if ((Invoke-RestMethod "http://127.0.0.1:8769/api/health").status -eq "ok") { $up = $true; break } } catch { }
+                Start-Sleep -Seconds 1
+              }
+              if (-not $up) { Get-Content $out, $err -ErrorAction SilentlyContinue; throw "the launcher did not start the app" }
+              $events = (Invoke-RestMethod "http://127.0.0.1:8769/api/data/auto").events.capability
+              if ($events.reason -match "not installed") { Get-Content $out, $err; throw "the packages are still missing" }
+              $said = (Get-Content -Raw $out) -match "Getting the packages"
+              if ($said -ne ($round -eq 1)) { throw "the packages should be fetched on the first start only (start $round)" }
+            }
+            finally {
+              taskkill /PID $launcher.Id /T /F 2>&1 | Out-Null
+            }
+            Start-Sleep -Seconds 2
+          }
+          Write-Host "the first start fetched the packages, the second did not need to"
+          $global:LASTEXITCODE = 0
       - name: Install the test tools and run the tests
         run: |
           python -m pip install ".[dev]"

@@ -39,14 +39,23 @@ if not defined PREM_JUST_UPDATED if not defined PREM_NO_UPDATE if exist ".git" (
   )
 )
 
+rem WhoScored is read with a few extra packages (results, line-ups, passes, defending: everything but xG). Get them once, so that the app has a
+rem second source when Understat is down. Without them it still starts, so a failure here only says so. PREM_NO_EVENTS=1 leaves them out
+set "WANT_EVENTS=1"
+if defined PREM_NO_EVENTS set "WANT_EVENTS="
+if defined PREM_DEMO set "WANT_EVENTS="
+if /i "%~1"=="--demo" set "WANT_EVENTS="
+if exist ".venv\Lib\site-packages\soccerdata" set "WANT_EVENTS="
+if defined WANT_EVENTS call :events_packages
+
 rem what to run: the project's own environment first (made by "uv sync" or "py -m venv .venv"), then uv, then a prem on the PATH
 set "PREM="
 if exist ".venv\Scripts\prem.exe" set "PREM=.venv\Scripts\prem.exe"
 if not defined PREM where uv >NUL 2>&1 && set "PREM=uv run prem"
 if not defined PREM where prem >NUL 2>&1 && set "PREM=prem"
 if not defined PREM (
-  echo Prem Lab is not installed yet. In this folder, run:  uv sync
-  echo ^(or, without uv:  py -m venv .venv  and then  .venv\Scripts\pip install -e .^)
+  echo Prem Lab is not installed yet. In this folder, run:  uv sync --extra events
+  echo ^(or, without uv:  py -m venv .venv  and then  .venv\Scripts\pip install -e ".[events]"^)
   pause
   exit /b 1
 )
@@ -59,3 +68,15 @@ echo.
 echo.
 echo Prem Lab has stopped.
 pause
+exit /b
+
+:events_packages
+set "GET="
+if exist ".venv\Scripts\pip.exe" set "GET=pip"
+if not defined GET where uv >NUL 2>&1 && set "GET=uv"
+if not defined GET exit /b 0
+echo Getting the packages that read WhoScored ^(once, about a minute^) ...
+if "%GET%"=="uv" (uv sync --inexact --extra events --quiet) else (.venv\Scripts\pip.exe install --quiet -e ".[events]")
+if errorlevel 1 echo That did not work, so WhoScored is not available for now. To try again, in this folder:  uv sync --extra events
+echo.
+exit /b 0

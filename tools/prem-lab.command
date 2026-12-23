@@ -129,13 +129,29 @@ update() {
 }
 update
 
+# WhoScored is read with a few extra packages (results, line-ups, passes, defending: everything but xG). Get them once, so that the app has a second
+# source when Understat is down. Without them it still starts, so a failure here (offline, say) only says so. PREM_NO_EVENTS=1 leaves them out.
+events_packages() {
+  [[ -z "$PREM_NO_EVENTS" && -z "$PREM_DEMO" ]] || return 0
+  [[ -z "$(echo .venv/lib/python*/site-packages/soccerdata(N))" ]] || return 0
+  if command -v uv >/dev/null 2>&1; then
+    echo "Getting the packages that read WhoScored (once, about a minute) ..."
+    uv sync --inexact --extra events --quiet || echo "That did not work, so WhoScored is not available for now. To try again: uv sync --extra events in $PROJECT."
+  elif [[ -x .venv/bin/pip ]]; then
+    echo "Getting the packages that read WhoScored (once, about a minute) ..."
+    .venv/bin/pip install --quiet -e ".[events]" || echo "That did not work, so WhoScored is not available for now. To try again: .venv/bin/pip install -e \".[events]\" in $PROJECT."
+  fi
+  echo
+}
+events_packages
+
 # what to run: uv (it also keeps the environment in step with the project), else the project's own environment (made by "python3 -m venv .venv"), else a prem on the PATH
 if command -v uv >/dev/null 2>&1; then PREM=(uv run prem)
 elif [[ -x .venv/bin/prem ]]; then PREM=(.venv/bin/prem)
 elif command -v prem >/dev/null 2>&1; then PREM=(prem)
 else
-  echo "Prem Lab is not installed yet. In $PROJECT, run:  uv sync"
-  echo "(or, without uv:  python3 -m venv .venv  and then  .venv/bin/pip install -e .)"
+  echo "Prem Lab is not installed yet. In $PROJECT, run:  uv sync --extra events"
+  echo "(or, without uv:  python3 -m venv .venv  and then  .venv/bin/pip install -e \".[events]\")"
   pause
   exit 1
 fi
