@@ -828,8 +828,9 @@ await check("match report: scoreboard with scorers, xG race, shot map and how th
   await settled();
   expect((await page.locator(".scoreboard").count()) === 1, "scoreboard missing");
   expect((await page.locator("svg[aria-label^='Cumulative xG']").count()) === 1, "xG race missing");
-  // with the match's events stored the page shows "The match in numbers" (by half); with only the team totals, "How the game was played"
-  expect((await page.locator(".numgroups").count()) >= 1 || (await bodyText()).includes("How the game was played"), "the event-data card is missing");
+  // "The match in numbers" takes the place of "How the game was played" when the match's events arrive, a moment after the page: wait for it.
+  // (Asking for the one and then the other could miss both, when the swap came between the two questions.)
+  await page.waitForSelector(".numgroups");
   await page.getByRole("tab", { name: "Shots" }).click();
   await page.waitForSelector(".shotboard");
   expect((await page.locator(".shotmap svg circle.shot").count()) > 4, "shots missing");
