@@ -110,10 +110,10 @@ function Head({ source, agenda, auto, busy, run, runNow }) {
   const b = source.key === "sofascore" && overall === "ok" ? { word: "On", tone: "good" } : badge({ state: overall }) || { word: "Off", tone: "outline" };
   const paused = Boolean(auto.events.control?.paused);
   const brake = source.key === "whoscored" && overall !== "off" && overall !== "unavailable" && !agenda.held;
-  const waits = brake && !paused && ["waiting", "held"].includes(overall);
+  const waits = brake && agenda.update.whoscored && ["waiting", "held"].includes(overall);   // only when a press does read something
   return html`<th scope="col">
     <span class="grid-source"><b>${source.name}</b><${Badge} tone=${b.tone}>${b.word}</${Badge}>
-      ${brake ? html`<span class="grid-does">${waits ? html`<${Button} size="sm" icon="refresh" disabled=${busy || !agenda.update.possible} title="Ask WhoScored again now, without waiting for its next moment" onClick=${runNow}>Try now</${Button}>` : null}
+      ${brake ? html`<span class="grid-does">${waits ? html`<${Button} size="sm" icon="refresh" disabled=${busy || !agenda.update.possible} title="Ask WhoScored again now. Whatever else is due is read too, as with Update now" onClick=${runNow}>Try now</${Button}>` : null}
         <${Button} size="sm" kind=${paused ? undefined : "quiet"} icon=${paused ? "play" : "pause"} disabled=${busy} title=${paused ? "Read on from where it stopped" : "Stop after the match in hand; nothing is read until you resume"}
         onClick=${() => run(() => api.post("/api/events/pause", { paused: !paused }))}>${paused ? "Resume" : "Pause"}</${Button}></span>` : null}</span>
     <span class="xsmall muted">${source.gives}</span>

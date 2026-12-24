@@ -282,7 +282,7 @@ def cmd_events_sync(args: argparse.Namespace) -> int:
         for season in seasons:
             print(f"\n{args.league} {season}: fetching event data from WhoScored (about 25 seconds a match, the pause between two pages included; Ctrl+C is safe, run it again to carry on)")
             status = sync_season(events, args.league, season, data_dir=settings.data_dir, browser=args.browser, headless=not args.visible, limit=args.limit, pause=args.pause,
-                                 only=only, stop=lambda: ledger.stop_reason(store, run_started),
+                                 only=only, asked=args.asked, stop=lambda: ledger.stop_reason(store, run_started),
                                  allowance=(lambda: budget.left("whoscored")) if budget else None, on_fetched=spent)
             print(f"{args.league} {season}: {len(events.match_ids(args.league, season))} matches stored ({status['done']} fetched now, {status['failed']} failed).")
     except FetchUnavailable as exc:
@@ -498,6 +498,7 @@ def build_parser() -> argparse.ArgumentParser:
     esync.add_argument("--pause", type=float, default=10.0, help="wait this to twice this many seconds between matches (default 10)")
     esync.add_argument("--game", help="only these WhoScored match ids, comma-separated (to try a failed match again)")
     esync.add_argument("--budget", action="store_true", help="stop at today's limit for WhoScored, as the background updater does")
+    esync.add_argument("--asked", action="store_true", help="read the match list from the site even if it was read lately, and try matches that failed again at once")
     esync.add_argument("--list-only", action="store_true", help="only the season's fixtures, kickoffs and results (a few pages), no matches")
     esync.add_argument("--targets", help=argparse.SUPPRESS)   # the updater's matchday reads, as JSON: [{"fixture", "kickoff", "home", "away", "moment"}]
     esync.add_argument("--browser", help="path to Chrome, Chromium or Brave (found automatically if omitted; Edge does not work)")

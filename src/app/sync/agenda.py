@@ -13,7 +13,8 @@ so it can be tested against what the updater really does.
 * ``doing``: what is being read at this moment; ``next``: the next moment and its reason per source (no moment when it follows the run
   under way, whenever that ends); ``got``: what last arrived from each;
 * ``stuck``: the leagues whose results stand still, because Understat does not answer and nothing else is read for them;
-* ``update``: what pressing "Update now" will and will not do, the same in a few words (``brief``), and about how many seconds of reading it is.
+* ``update``: what pressing "Update now" will and will not do, the same in a few words (``brief``), and about how many
+  seconds of reading it is; ``whoscored``: whether WhoScored is asked for anything that is missing.
 """
 
 from __future__ import annotations
@@ -46,6 +47,8 @@ def _cell(choice: str, state: str, text: str, at: float | None = None, why: str 
 
 class _Agenda:
     def __init__(self, auto: AutoSync, plan: list[dict] | None, running: dict | None):
+        from app.sync.autosync import CLEARANCE
+
         self.auto, self.wb, self.store = auto, auto.wb, auto.store
         self.now = auto._clock()
         self.season = current_season(auto.wb.today)
@@ -64,7 +67,8 @@ class _Agenda:
             self.held = "Automatic updates are switched off"
         self.backfill = {(c, s): (n, at) for c, s, n, at in auto._backfill()} if self.events_on else {}
         self.lists = {c: at for c, _s, at in auto._lists()} if self.events_on else {}
-        self.matchday = auto.matchday(self.now)[0] if self.events_on else {}
+        self.matchday, later = auto.matchday(self.now) if self.events_on else ({}, [])
+        self.playing = not self.matchday and any(at - self.now < CLEARANCE for at, _why in later)      # catching up makes room for these reads
         self.pages = {key: self._pages(*key) for key in auto.tracked()}
         self.fails = {key: fail for key in self.pages if (fail := self._fail(f"{key[0]}:{key[1]}"))}
 
@@ -157,6 +161,10 @@ class _Agenda:
             return _cell(choice, "waiting", have, self._when(fail["next_try"]), fail["error"], **kept)
         if choice == "results":
             at = self.lists.get(code, self.now)
+            if at <= self.now and self.auto.budget.left("whoscored") <= 0:
+                from app.sync.autosync import next_midnight
+
+                return _cell(choice, "held", have, next_midnight(self.now), "The daily limit you set is used up", **kept)
             return _cell(choice, "ok" if at > self.now else "due", have, self._when(max(at, self.now)), "fixtures and results, twice a day", **kept)
         if (code, self.season) in self.matchday:
             return _cell(choice, "due", have, self._when(self.now), "a match that has just finished", **kept)
@@ -168,19 +176,32 @@ class _Agenda:
                 return _cell(choice, "held", have, next_midnight(self.now), "The daily limit you set is used up", **kept)
             at = min(missing.values())
             if at > self.now:
-                run = self.wb.events.status(code, self.season) or {}
-                why = f"The last run could not read them: {run.get('last_error')}" if run.get("failed") and not run.get("done") else "WhoScored had none of the missing matches at the last look"
-                return _cell(choice, "held", have, self._when(at), why, **kept)
+                return _cell(choice, "held", have, self._when(at), self._why_missing(code), **kept)
             ready = [s for s, first in missing.items() if first <= self.now]
             what = "the missing matches" + ("" if self.season in ready else f" of {season_label(max(ready))}")
             if self.auto._proc_alive():                          # one league season at a time: this one starts when that run ends, whenever that is
                 return _cell(choice, "due", have, None, what, after=self.auto._proc_label, **kept)
             return _cell(choice, "due", have, self._when(self.now), what, **kept)
+        for season in (s for c, s in self._ws_failing() if c == code and s != self.season):
+            earlier = self._fail(f"events:{code}:{season}") or {}
+            if earlier.get("next_try", 0) > self.now:
+                return _cell(choice, "waiting", have, self._when(earlier["next_try"]), f"{season_label(season)}: {earlier['error']}", **kept)
         following = self._next_match(code)
         if following is None:
             listed = self.lists.get(code)
             return _cell(choice, "ok", have, self._when(listed), "fixtures and results" if listed else None, **kept)
         return _cell(choice, "ok", have, self._when(following[0]), following[1], **kept)
+
+    def _why_missing(self, code: str) -> str:
+        """Why matches are still missing after a run that ended well: they could not be read, or WhoScored did not have them."""
+        run = self.wb.events.status(code, self.season) or {}
+        if run.get("failed") and not run.get("done"):
+            return f"The last run could not read them: {run.get('last_error')}"
+        failed = [e for e in ledger.failures(self.store, code, self.season).values() if not ledger.waiting_for_person(e)]
+        if failed:
+            last = max(failed, key=lambda e: e.get("at", 0))
+            return f"{_count(len(failed), 'match', 'matches')} could not be read at the last try ({last.get('label')}: {last.get('error')})"
+        return "WhoScored had none of the missing matches at the last look"
 
     def _next_match(self, code: str) -> tuple[float, str] | None:
         """When the next match of this league is read, and which one that is."""
@@ -270,7 +291,7 @@ class _Agenda:
         wont: list[str] = []
         brief: list[str] = []
         if self.held:
-            return {"possible": False, "why": self.held, "will": will, "wont": wont, "brief": brief, "seconds": 0}
+            return {"possible": False, "why": self.held, "will": will, "wont": wont, "brief": brief, "seconds": 0, "whoscored": False}
         seconds = 0.0
         # Understat
         failing = list(self.fails)
@@ -301,7 +322,8 @@ class _Agenda:
             will.append(f"Read the squad lists (birthdates) of {named(squads)} from ESPN")
             brief.append("squad lists from ESPN")
         # the others
-        seconds += self._update_whoscored(will, wont, brief)
+        more, whoscored = self._update_whoscored(will, wont, brief)
+        seconds += more
         r = self.running
         if r["enabled"] and self.cap["available"]:
             if r["process"]:
@@ -326,7 +348,7 @@ class _Agenda:
         if not r["enabled"]:
             wont.append("Sofascore is off")
         return {"possible": not self.auto.running, "why": "It is updating right now" if self.auto.running else None, "will": will, "wont": wont, "brief": brief,
-                "seconds": round(seconds)}
+                "seconds": round(seconds), "whoscored": whoscored}
 
     def _table_due(self, code: str, season: int) -> bool:
         if self.store.meta("league", f"{code}:{season}") is None:
@@ -354,15 +376,17 @@ class _Agenda:
         keys += [(code, self.season) for code in chosen["results"] if code not in chosen["leagues"]]
         return [(code, season) for code, season in keys if self._fail(f"events:{code}:{season}") and lacks(code, season)]
 
-    def _update_whoscored(self, will: list[str], wont: list[str], brief: list[str]) -> float:
+    def _update_whoscored(self, will: list[str], wont: list[str], brief: list[str]) -> tuple[float, bool]:
+        """Adds what is read from WhoScored to the lists. Returns about how many seconds that is, and whether anything is caught up on (which is
+        when pressing "Try now" makes sense)."""
         if not self.events_on:
-            return 0.0
+            return 0.0, False
         if not self.cap["available"]:
             wont.append(f"WhoScored: this computer cannot read it. {self.cap['reason']}")
-            return 0.0
+            return 0.0, False
         if self.events_paused:
             wont.append("WhoScored: you paused it")
-            return 0.0
+            return 0.0, False
         seconds, matches, names = 0.0, 0, 0                     # names: league seasons whose fixtures and results are read
         if self.auto._proc_alive():
             will.append("Let the WhoScored run that is under way carry on")
@@ -370,8 +394,11 @@ class _Agenda:
             seconds += len(targets) * MATCH_SECONDS
             matches += len(targets)
             will.append(f"Read {_count(len(targets), 'match', 'matches')} of {named([(code, season)])} from WhoScored, just finished or at half time")
+        if self.playing:
+            wont.append("WhoScored: what is still missing waits until the matches being played have been read")
+            return seconds, False
         left = self.auto.budget.left("whoscored")
-        reading = self.auto._proc_key if self.auto._proc_alive() else None
+        reading = self.auto._proc_key if self.auto._proc_alive() and self.auto._proc_kind == "backfill" else None
         failing = [key for key in self._ws_failing() if key != reading]
         if failing and left > 0:
             seconds += LIST_SECONDS * len(failing)
@@ -400,7 +427,9 @@ class _Agenda:
             what = f"Read {_count(n, 'missing match', 'missing matches')}"
             will.append(f"{what} of {named(reads)} from WhoScored" if len(reads) == 1 else f"{what} from WhoScored, one league season after the other: {named(reads)}")
         lists = [(code, self.season) for code, at in self.lists.items() if at <= self.now and (code, self.season) not in self.backfill and (code, self.season) not in failing]
-        if lists:
+        if lists and left <= 0:
+            wont.append(f"WhoScored: the fixtures and results of {named(lists)} wait for tomorrow, because the daily limit you set is used up")
+        elif lists:
             seconds += len(lists) * LIST_SECONDS
             names += len(lists)
             will.append(f"Read the fixtures and results of {named(lists)} from WhoScored")
@@ -408,7 +437,7 @@ class _Agenda:
             brief.append(f"{_count(matches, 'match', 'matches')} from WhoScored")
         if names:
             brief.append(f"{'fixtures and results' if matches else 'WhoScored fixtures and results'} of {_count(names, 'league')}")
-        return seconds
+        return seconds, bool(matches or names or (failing and left > 0))
 
     def all(self) -> dict:
         return {

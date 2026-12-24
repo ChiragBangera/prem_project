@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.data.store import Store
+from app.events import ledger as L
 from app.events import raw as R
 from app.events.fetch import FetchUnavailable, _finished, find_browser, make_reader, read_targets, sync_season
 from app.events.store import EventStore
@@ -231,8 +232,6 @@ def test_helpers():
 
 
 # ---------------------------------------------------------------------- the ledger of failed matches, pause, stop and the daily limit
-
-from app.events import ledger as L  # noqa: E402
 from app.sync.budget import Budget  # noqa: E402
 
 
@@ -394,3 +393,22 @@ def test_with_no_name_to_go_on_the_only_match_at_that_kickoff_is_taken_and_two_a
     out, _ = read(events, reader, tmp_path, [target(14, "Leeds United", "Fulham FC", kickoff="2025-08-23 16:30:00"),
                                              target(15, "Somebody", "Else", kickoff="2025-08-23 14:00:00")])
     assert reader.event_calls == [503] and out["not_found"] == 1      # two matches kicked off at 14:00: no guessing which
+
+
+def test_asked_by_a_person_the_list_is_read_anew_and_a_match_that_failed_is_tried_at_once(events, tmp_path):
+    run(events, reader_for(tmp_path, 3, empty=[101]), tmp_path)
+    again = reader_for(tmp_path, 3)
+    run(events, again, tmp_path)
+    assert again.event_calls == []                                       # by itself it leaves that match alone for half a day
+    asked, (_status, lines) = (r := reader_for(tmp_path, 3)), run(events, r, tmp_path, asked=True)
+    assert asked.event_calls == [101] and events.match_ids("EPL", 2025) == [100, 101, 102] and any("a few pages" in line for line in lines)
+
+
+def test_asked_by_a_person_a_match_left_out_or_waiting_for_a_decision_stays_so(events, tmp_path):
+    run(events, reader_for(tmp_path, 2, empty=[100, 101]), tmp_path)
+    L.set_skip(events.store, "EPL", 2025, 100, True)
+    for _ in range(L.MAX_ATTEMPTS + 1):
+        reader = reader_for(tmp_path, 2, empty=[101])
+        run(events, reader, tmp_path, asked=True)
+        assert 100 not in reader.event_calls
+    assert reader.event_calls == []                                      # tried often enough: it is for a person to say, match by match

@@ -188,6 +188,7 @@ class AutoSync:
         self._proc_key: tuple[str, int] | None = None
         self._proc_what = ""                          # the matches a matchday or retry run was started for, in words
         self._proc_had = (0, 0)                       # (matches, results) stored for its league season when it was started
+        self._asked: set[tuple[str, int]] = set()     # league seasons a person asked WhoScored for: their next run waits out nothing and reads the list anew
         self._asking: str | None = None               # what this cycle is reading from Understat at this moment
         self._run_proc: Any = None                    # the running-data reader, a process of its own beside the event fetcher
         self._reapers: set[asyncio.Task] = set()      # tasks that wait for the fetcher to end; kept so they are not collected mid-wait
@@ -315,16 +316,19 @@ class AutoSync:
         bypassed. Returns how many waiting things are tried again."""
         now = self._clock()
         released = 0
+        if self.events_enabled() and not ledger.control(self.store).get("paused"):
+            # every chosen season's note goes, not only of those held at this moment: an earlier season is WhoScored's to read only while Understat
+            # waits, so it can come back a moment from now. The note of a catching-up run under way stays: it is about what that run is finding out
+            reading = self._proc_key if self._proc_alive() and self._proc_kind == "backfill" else None
+            released += sum(1 for code, season, _finished, not_before in self._backfill() if not_before > now and (code, season) != reading)
+            chosen, this = self.prefs()["events"], current_season(self.wb.today)
+            self._asked = {(code, this - back) for back in range(chosen["seasons_back"] + 1) for code in chosen["leagues"] if (code, this - back) != reading}
+            for code, season in self._asked:
+                self.store.kv_delete(EVENT_RUN_PREFIX + f"{code}:{season}")
         for key, fail in self.store.kv_prefix(FAIL_PREFIX).items():
             if key != FAIL_PREFIX + "running" and fail and fail.get("next_try", 0) > now:
                 self.store.kv_set(key, {**fail, "next_try": now})
                 released += 1
-        if self.events_enabled() and not ledger.control(self.store).get("paused"):
-            reading = self._proc_key if self._proc_alive() else None      # the note of the run under way is about what it is finding out now
-            for code, season, _finished, not_before in self._backfill():
-                if not_before > now and (code, season) != reading:
-                    self.store.kv_delete(EVENT_RUN_PREFIX + f"{code}:{season}")
-                    released += 1
         self.wb.repo.release_holds()
         self.wake()
         return released
@@ -818,8 +822,10 @@ class AutoSync:
             found.append((next_midnight(now), "the daily limit you set is used up until then"))
         elif waiting:
             found.append((max(now, min(waiting), rested), "the missing matches"))
-        if lists:
+        if lists and self.budget.left("whoscored") > 0:
             found.append((max(now, min(lists), rested), "fixtures and results"))
+        elif lists and not waiting:
+            found.append((next_midnight(now), "the daily limit you set is used up until then"))
         # held for a matchday read: that read wakes the updater, and its end wakes it again
         return [*later, *(x for x in found[len(later):] if not any(t - x[0] < CLEARANCE for t, _why in later))]
 
@@ -833,6 +839,8 @@ class AutoSync:
             cmd += ["--list-only"]
         else:
             cmd += ["--game", ",".join(str(g) for g in games)] if games else ["--limit", str(limit), "--budget"]
+            if not games and (code, season) in self._asked:
+                cmd += ["--asked"]
         logs = self.settings.data_dir / "logs"
         logs.mkdir(parents=True, exist_ok=True)
         handle = None
@@ -857,6 +865,7 @@ class AutoSync:
         elif list_only:
             self.store.kv_set(LIST_RUN_PREFIX + f"{code}:{season}", {"at": self._clock()})
         else:
+            self._asked.discard((code, season))
             self.store.kv_set(EVENT_RUN_PREFIX + f"{code}:{season}", {"played": played, "stored": self._proc_had[0], "at": self._clock()})
         reaper = asyncio.create_task(self._reap(self._proc, handle, f"{code}:{season}"))
         self._reapers.add(reaper)
