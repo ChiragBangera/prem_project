@@ -467,3 +467,17 @@ def test_a_run_that_failed_is_tried_again_after_its_wait_and_never_called_a_look
         assert await cycle() == 2
 
     going(body)
+
+
+def test_matches_the_site_would_not_give_are_not_called_matches_it_does_not_have(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, _spawned, _now = app(tmp_path, monkeypatch, leagues=["EPL"], events={"enabled": True, "leagues": ["EPL"], "seasons_back": 0})
+        wbs.append(wb)
+        await wb.auto.run_once()
+        await asyncio.gather(*wb.auto._reapers)
+        assert "had none" in cells(agenda(wb.auto), "whoscored")["EPL"]["why"]
+        wb.events.set_status("EPL", SEASON, done=0, failed=5, last_error="Leeds v Fulham: no events returned", stopped="5 matches in a row failed")
+        cell = cells(agenda(wb.auto), "whoscored")["EPL"]
+        assert cell["state"] == "held" and "had none" not in cell["why"] and "Leeds v Fulham: no events returned" in cell["why"]
+
+    going(body)
