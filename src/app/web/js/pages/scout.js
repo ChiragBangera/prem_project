@@ -133,9 +133,9 @@ export default function Scout() {
   const running = enrichment && (enrichment.ages.running || enrichment.roles.running || enrichment.rosters?.running);
   useEffect(() => {
     if (!running) return undefined;
-    const t = setInterval(() => q.reload(), 6000);
+    const t = setInterval(q.refresh, 6000);
     return () => clearInterval(t);
-  }, [running, q.reload]);
+  }, [running, q.refresh]);
   useDocumentTitle("Scout");
   return html`<${Async} q=${q}>${(d) => html`<${ScoutView} d=${d} scope=${{ ...scope, season: active.seasons.length === 1 ? active.seasons[0] : scope.season }} meta=${meta} catalog=${catalog} query=${query} active=${active} />`}</${Async}>`;
 }

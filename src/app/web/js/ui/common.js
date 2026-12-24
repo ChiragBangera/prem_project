@@ -284,7 +284,7 @@ export function DataNotices({ scope, meta, extra = [] }) {
 
 /** Wraps a useApi() result: first-load skeleton, error with retry, and a dimmed re-fetch. */
 export function Async({ q, children, skeleton }) {
-  if (q.error && !q.data) return sourceIsDown(q.error) ? html`<${SourceDown} error=${q.error} onRetry=${q.reload} />` : html`<${ErrorState} error=${q.error} onRetry=${q.reload} />`;
+  if (q.error && !q.data) return sourceIsDown(q.error) ? html`<${SourceDown} error=${q.error} onRetry=${q.reload} refresh=${q.refresh} />` : html`<${ErrorState} error=${q.error} onRetry=${q.reload} />`;
   if (!q.data) return skeleton || html`<${PageSkeleton} />`;
   return html`<div class=${cls("stack", "fade-in", q.refetching && "is-refetching")} style=${{ "--gap": "24px" }}>
     ${q.error ? html`<${Notice} tone="warn" icon="alert">Could not refresh: ${q.error.message}</${Notice}>` : null}

@@ -26,8 +26,9 @@ function query(params) {
   return s ? "?" + s : "";
 }
 
-async function request(method, path, { params, body, signal } = {}) {
-  pending.set((s) => ({ n: s.n + 1 }));
+/** `quiet`: nobody is waiting for this answer, so the loading bar does not show for it. */
+async function request(method, path, { params, body, signal, quiet = false } = {}) {
+  if (!quiet) pending.set((s) => ({ n: s.n + 1 }));
   try {
     const res = await fetch(path + query(params), {
       method,
@@ -45,7 +46,7 @@ async function request(method, path, { params, body, signal } = {}) {
     if (err instanceof ApiError || err.name === "AbortError") throw err;
     throw new ApiError(0, "network", "Cannot reach the Prem Lab server.", "Is it still running? Start it again with `prem serve`.");
   } finally {
-    pending.set((s) => ({ n: Math.max(0, s.n - 1) }));
+    if (!quiet) pending.set((s) => ({ n: Math.max(0, s.n - 1) }));
   }
 }
 
@@ -69,10 +70,10 @@ export function invalidate(prefix) {
   persistedDelete(prefix || "");
 }
 
-function load(key, path, params, signal) {
+function load(key, path, params, signal, quiet = false) {
   const shared = inflight.get(key);
   if (shared) return shared;
-  const p = api.get(path, params, { signal }).then((data) => {
+  const p = api.get(path, params, { signal, quiet }).then((data) => {
     cache.set(key, { data, at: Date.now() });
     if (storable(path)) persistedSet(key, data);
     return data;
@@ -92,9 +93,11 @@ export function prefetch(path, params) {
 
 /**
  * useApi(path, params, { enabled, keepPrevious, staleMs, pollMs, persist })
- * -> { data, error, loading (first load), refetching, reload, restored }
+ * -> { data, error, loading (first load), refetching, reload, refresh, restored }
  *
  * `restored` is true while the data on screen is the stored copy from an earlier visit and the fresh answer is still on its way.
+ * With `pollMs`, or `refresh()` on a page's own timer, the page looks for news by itself. That is quiet: nothing on screen changes (no dimming, no loading bar, an error stays put)
+ * until the answer is there. Only what the reader asked for shows that it is being fetched.
  */
 export function useApi(path, params, { enabled = true, keepPrevious = true, staleMs = 20000, pollMs = 0, persist = true } = {}) {
   const key = enabled && path ? keyOf(path, params) : null;
@@ -104,9 +107,10 @@ export function useApi(path, params, { enabled = true, keepPrevious = true, stal
   });
   const seq = useRef(0);
   const last = useRef(null);      // the last answer that was on screen, with its key
+  const waiting = useRef(null);   // the key of the request that is out
 
-  const run = useCallback((force = false) => {
-    if (!key) return () => {};
+  const run = useCallback((force = false, quiet = false) => {
+    if (!key || (quiet && waiting.current === key)) return () => {};      // a second look would only throw the first answer away
     const hit = cache.get(key);
     if (hit && hit.at && !force && Date.now() - hit.at < staleMs) {
       setState(landed(key, hit.data));
@@ -114,8 +118,9 @@ export function useApi(path, params, { enabled = true, keepPrevious = true, stal
     }
     const ctl = new AbortController();
     const mine = ++seq.current;
+    waiting.current = key;
     let networked = false;
-    setState((s) => asking(s, key, { hit, previous: keepPrevious ? s.data ?? last.current?.data : null }));
+    if (!quiet) setState((s) => asking(s, key, { hit, previous: keepPrevious ? s.data ?? last.current?.data : null }));
     if (!hit && persist && storable(path)) {
       persistedGet(key).then((entry) => {
         if (!entry || networked || mine !== seq.current) return;
@@ -124,15 +129,17 @@ export function useApi(path, params, { enabled = true, keepPrevious = true, stal
         setState(landed(key, entry.data, { stale: true }));
       });
     }
-    load(key, path, params, ctl.signal)
+    load(key, path, params, ctl.signal, quiet)
       .then((data) => {
         networked = true;
         if (mine !== seq.current) return;
+        waiting.current = null;
         last.current = { key, data };
         setState(landed(key, data));
       })
       .catch((error) => {
         networked = true;
+        if (mine === seq.current) waiting.current = null;
         if (error.name === "AbortError" || mine !== seq.current) return;
         // a stored copy of this very answer is better than an error page: keep showing it, and say the refresh failed
         if (last.current?.key !== key) last.current = null;
@@ -144,10 +151,11 @@ export function useApi(path, params, { enabled = true, keepPrevious = true, stal
   useEffect(() => run(false), [run]);
   useEffect(() => {
     if (!pollMs || !key) return undefined;
-    const t = setInterval(() => run(true), pollMs);
+    const t = setInterval(() => run(true, true), pollMs);
     return () => clearInterval(t);
   }, [pollMs, key, run]);
 
   const reload = useCallback(() => run(true), [run]);
-  return { data: state.data, error: state.error, loading: state.loading, refetching: state.refetching, restored: state.restored, reload };
+  const refresh = useCallback(() => run(true, true), [run]);
+  return { data: state.data, error: state.error, loading: state.loading, refetching: state.refetching, restored: state.restored, reload, refresh };
 }
