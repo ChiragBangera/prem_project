@@ -3,6 +3,7 @@
 // a page opened again later paints at once from the last copy and swaps in the fresh answer when it differs.
 import { useCallback, useEffect, useRef, useState } from "./html.js";
 import { pending } from "./store.js";
+import { asking, failed, landed } from "./apistate.js";
 import { persistedDelete, persistedGet, persistedSet } from "./cache.js";
 
 export class ApiError extends Error {
@@ -99,49 +100,43 @@ export function useApi(path, params, { enabled = true, keepPrevious = true, stal
   const key = enabled && path ? keyOf(path, params) : null;
   const [state, setState] = useState(() => {
     const hit = key && cache.get(key);
-    return { data: hit ? hit.data : null, error: null, loading: !!key && !hit, refetching: false, restored: false, key };
+    return hit ? landed(key, hit.data) : { data: null, own: false, error: null, loading: !!key, refetching: false, restored: false, key };
   });
   const seq = useRef(0);
-  const last = useRef(null);
+  const last = useRef(null);      // the last answer that was on screen, with its key
 
   const run = useCallback((force = false) => {
     if (!key) return () => {};
     const hit = cache.get(key);
     if (hit && hit.at && !force && Date.now() - hit.at < staleMs) {
-      setState({ data: hit.data, error: null, loading: false, refetching: false, restored: false, key });
+      setState(landed(key, hit.data));
       return () => {};
     }
     const ctl = new AbortController();
     const mine = ++seq.current;
     let networked = false;
-    setState((s) => ({
-      data: hit ? hit.data : keepPrevious ? (s.data ?? last.current) : null,
-      error: null,
-      loading: !hit && !(keepPrevious && (s.data ?? last.current)),
-      refetching: !!hit || (keepPrevious && !!(s.data ?? last.current)),
-      restored: false,
-      key,
-    }));
+    setState((s) => asking(s, key, { hit, previous: keepPrevious ? s.data ?? last.current?.data : null }));
     if (!hit && persist && storable(path)) {
       persistedGet(key).then((entry) => {
         if (!entry || networked || mine !== seq.current) return;
         if (!cache.has(key)) cache.set(key, { data: entry.data, at: 0 });
-        last.current = entry.data;
-        setState({ data: entry.data, error: null, loading: false, refetching: true, restored: true, key });
+        last.current = { key, data: entry.data };
+        setState(landed(key, entry.data, { stale: true }));
       });
     }
     load(key, path, params, ctl.signal)
       .then((data) => {
         networked = true;
         if (mine !== seq.current) return;
-        last.current = data;
-        setState({ data, error: null, loading: false, refetching: false, restored: false, key });
+        last.current = { key, data };
+        setState(landed(key, data));
       })
       .catch((error) => {
         networked = true;
         if (error.name === "AbortError" || mine !== seq.current) return;
-        // a restored copy is better than an error page: keep showing it, and say the refresh failed
-        setState((s) => ({ data: keepPrevious ? s.data : null, error, loading: false, refetching: false, restored: false, key }));
+        // a stored copy of this very answer is better than an error page: keep showing it, and say the refresh failed
+        if (last.current?.key !== key) last.current = null;
+        setState((s) => failed(keepPrevious ? s : { ...s, own: false }, key, error));
       });
     return () => ctl.abort();
   }, [key]);
