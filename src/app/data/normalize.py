@@ -8,6 +8,7 @@ of crashing a whole page.
 
 from __future__ import annotations
 
+import dataclasses
 import html as _html
 import math
 from typing import Any
@@ -27,6 +28,7 @@ from .models import (
     TeamMatch,
     TeamPage,
 )
+from .repeats import Appearance, career_once, one_of_each_player, one_of_each_shot, repeated_appearances
 
 
 # ---------------------------------------------------------------------- primitives
@@ -282,6 +284,13 @@ def _career_row(row: dict) -> CareerSeason:
     )
 
 
+def _appearance(row: dict) -> Appearance:
+    return Appearance(
+        match_id=integer(row.get("id")), season=integer(row.get("season")), clubs=(text(row.get("h_team")), text(row.get("a_team"))),
+        position=str(row.get("position") or ""), row=dataclasses.replace(_career_row(row), games=1),
+    )
+
+
 def _split(entries: Iterable[dict], *names: str) -> list[SplitRow]:
     out: list[SplitRow] = []
     for entry in entries:
@@ -316,7 +325,13 @@ def normalize_player_page(raw: dict, player_id: int) -> PlayerPage:
 
     shots = sorted((_shot(r) for r in rows(raw.get("shots"))), key=lambda s: (s.date, s.minute))
     groups = mapping(raw.get("groups"))
-    career = sorted((_career_row(r) for r in rows(groups.get("season"))), key=lambda c: c.season)
+    appearances = [_appearance(r) for r in rows(raw.get("matches"))]
+    extra = repeated_appearances(appearances)        # lines of a match Understat has twice: it counts once here
+    career, wrong = career_once(sorted((_career_row(r) for r in rows(groups.get("season"))), key=lambda c: c.season), appearances, extra)
+    if extra:
+        doubled = {a.match_id for a in extra}
+        single = [s for s in shots if s.match_id not in doubled]
+        shots = sorted([*single, *one_of_each_shot(s for s in shots if s.match_id in doubled)[0]], key=lambda s: (s.date, s.minute))
 
     splits: dict[int, dict[str, list[SplitRow]]] = {}
     for label, group, names in (
@@ -336,6 +351,10 @@ def normalize_player_page(raw: dict, player_id: int) -> PlayerPage:
         ]
         for season, entries in _by_season(groups.get("position")).items()
     }
+    for a in extra:
+        for at in positions_minutes.get(a.season, []):
+            if a.season in wrong and at["position"] == a.position:
+                at["games"], at["minutes"] = integer(at["games"]) - 1, integer(at["minutes"]) - a.row.minutes
 
     name = info.get("player_name") or info.get("name")
     if not name and shots:
@@ -364,6 +383,7 @@ def normalize_match_page(raw: dict, match_id: int) -> MatchPage:
         side: sorted((_shot(r) for r in rows(shots_raw.get(side))), key=lambda s: s.minute) for side in ("h", "a")
     }
     rosters: dict[str, list[RosterEntry]] = {}
+    repeated: list[RosterEntry] = []
     for side in ("h", "a"):
         entries = []
         for r in rows(rosters_raw.get(side)):
@@ -387,9 +407,15 @@ def normalize_match_page(raw: dict, match_id: int) -> MatchPage:
                     venue=side,
                 )
             )
-        entries.sort(key=lambda e: (-e.minutes, e.player))
-        rosters[side] = entries
-    return MatchPage(id=match_id, shots=shots, rosters=rosters)
+        rosters[side], again = one_of_each_player(entries)
+        rosters[side].sort(key=lambda e: (-e.minutes, e.player))
+        repeated += again
+    repeated_shots: list[Shot] = []
+    if repeated:      # Understat has this match twice: only then are two equal shots one shot
+        for side in ("h", "a"):
+            shots[side], more = one_of_each_shot(shots[side])
+            repeated_shots += more
+    return MatchPage(id=match_id, shots=shots, rosters=rosters, repeated=repeated, repeated_shots=repeated_shots)
 
 
 # ---------------------------------------------------------------------- team page

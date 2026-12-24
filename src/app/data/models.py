@@ -237,6 +237,9 @@ class MatchPage:
     id: int
     shots: dict[str, list[Shot]]  # "h" | "a"
     rosters: dict[str, list[RosterEntry]]
+    # what Understat's page lists a second time (see app.data.repeats): not in the lists above, but in the season totals it publishes
+    repeated: list[RosterEntry] = field(default_factory=list)
+    repeated_shots: list[Shot] = field(default_factory=list)
 
 
 @dataclass(slots=True)
