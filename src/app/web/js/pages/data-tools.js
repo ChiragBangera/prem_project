@@ -25,7 +25,7 @@ export function SyncCard({ status, meta, onStarted }) {
     if (!job || job.state !== "running") return undefined;
     const t = setInterval(async () => {
       try {
-        const next = await api.get(`/api/data/jobs/${job.id}`);
+        const next = await api.get(`/api/data/jobs/${job.id}`, null, { quiet: true });
         setJob(next);
         if (next.state !== "running") { invalidate(); onStarted(); }
       } catch (e) { setError(e); }

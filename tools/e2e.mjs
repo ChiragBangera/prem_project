@@ -866,6 +866,64 @@ await check("data page: sources, coverage and the folded parts are shown, nothin
   expect((await page.locator("main table.data tbody tr").count()) >= 1, "coverage table empty");
 });
 
+/** Watches the page for `ms`: in how many frames it was dimmed, showed the loading bar or an empty skeleton, and whether the note of a failed refresh was there. */
+const watch = (ms) => page.evaluate((ms) => new Promise((done) => {
+  const seen = { flicker: 0, notice: new Set() }, end = performance.now() + ms;
+  const step = () => {
+    seen.flicker += Number(document.querySelector("main .is-refetching, main .skeleton, .progress-line") !== null);
+    seen.notice.add(document.querySelector("main").textContent.includes("Could not refresh"));
+    if (performance.now() < end) requestAnimationFrame(step); else done({ ...seen, notice: [...seen.notice] });
+  };
+  step();
+}), ms);
+/** Runs `fn` with every answer to `url` `late` ms late, passed through `reply` (route) => ...; counts the requests. */
+const slowly = async (url, reply, fn, late = 700) => {
+  const asked = { n: 0 };
+  const handler = async (route) => { asked.n += 1; await new Promise((r) => setTimeout(r, late)); await reply(route).catch(() => {}); };
+  await page.route(url, handler);
+  try { await fn(asked); } finally { await page.unroute(url, handler); }
+};
+await check("data page: stays still while it looks for news by itself, also when the app does not answer", async () => {
+  await go("/data");
+  let answer = true;
+  await slowly("**/api/data/status*", (route) => (answer ? route.continue() : route.abort()), async (asked) => {
+    const calm = await watch(9500);
+    expect(asked.n >= 2, `it should have looked for news at least twice, not ${asked.n} times`);
+    expect(calm.flicker === 0, `the page flickered in ${calm.flicker} frames`);
+    answer = false;
+    await page.getByText("Could not refresh").waitFor({ timeout: 15000 });
+    const down = await watch(9500);
+    expect(down.flicker === 0 && down.notice.length === 1, "the note that the app does not answer came and went");
+  });
+});
+await check("data page: opens also when an answer takes longer than the pause between two looks", async () => {
+  await go("/guide");
+  await page.reload();
+  await settled();
+  await slowly("**/api/data/status*", (route) => route.continue(), async (asked) => {
+    await page.goto(`${base}/#/data`);
+    await page.getByText("What is on this computer").first().waitFor({ timeout: 20000 });
+    expect(asked.n === 1, `it asked ${asked.n} times before the first answer was there`);
+  }, 5000);
+});
+await check("scout: stays still while ages are looked up in the background", async () => {
+  const busy = async (route) => {
+    const res = await route.fetch(), body = await res.json();
+    body.enrichment = { ...body.enrichment, ages: { ...body.enrichment?.ages, running: true }, roles: { running: false }, rosters: { running: false } };
+    await route.fulfill({ response: res, json: body });
+  };
+  await slowly("**/api/players?*", busy, async (asked) => {
+    await page.goto(`${base}/#/guide`);
+    await page.reload();                                            // nothing remembered from an earlier visit: the answer below is the first
+    await go("/scout");
+    await page.locator("main table tbody tr").first().waitFor({ timeout: 30000 });
+    await page.waitForFunction(() => !document.querySelector("main .is-refetching, .progress-line"), null, { timeout: 15000 });
+    const before = asked.n, calm = await watch(8000);
+    expect(asked.n > before, "it should have asked again by itself");
+    expect(calm.flicker === 0, `the page flickered in ${calm.flicker} frames`);
+  });
+});
+
 console.log("Scope and theme");
 await check("changing the season reloads the briefing for a finished year", async () => {
   await go("/");

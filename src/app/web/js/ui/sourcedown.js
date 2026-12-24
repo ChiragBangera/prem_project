@@ -10,7 +10,7 @@ import { Button, Notice } from "./common.js";
 /** Whether a page failed because nothing of its season is stored and Understat does not answer: what WhoScored could fill. */
 export const sourceIsDown = (error) => Boolean(error?.extra?.no_season) && error.status !== 404;
 
-export function SourceDown({ error, onRetry }) {
+export function SourceDown({ error, onRetry, refresh = onRetry }) {
   const q = useApi("/api/data/auto", null, { pollMs: 5000, staleMs: 0 });
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(null);
@@ -20,10 +20,10 @@ export function SourceDown({ error, onRetry }) {
   const on = state === "reading" || state === "results";
   // the page asks again by itself while WhoScored is being read: it appears as soon as the fixtures are in
   useEffect(() => {
-    if (!on || !onRetry) return undefined;
-    const timer = setInterval(onRetry, 8000);
+    if (!on || !refresh) return undefined;
+    const timer = setInterval(refresh, 8000);
     return () => clearInterval(timer);
-  }, [on, onRetry]);
+  }, [on, refresh]);
   const act = async (patch, resume) => {
     setBusy(true); setFailed(null);
     try {
