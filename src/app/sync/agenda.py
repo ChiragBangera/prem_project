@@ -168,7 +168,9 @@ class _Agenda:
                 return _cell(choice, "held", have, next_midnight(self.now), "The daily limit you set is used up", **kept)
             at = min(missing.values())
             if at > self.now:
-                return _cell(choice, "held", have, self._when(at), "WhoScored had none of the missing matches at the last look", **kept)
+                run = self.wb.events.status(code, self.season) or {}
+                why = f"The last run could not read them: {run.get('last_error')}" if run.get("failed") and not run.get("done") else "WhoScored had none of the missing matches at the last look"
+                return _cell(choice, "held", have, self._when(at), why, **kept)
             ready = [s for s, first in missing.items() if first <= self.now]
             what = "the missing matches" + ("" if self.season in ready else f" of {season_label(max(ready))}")
             if self.auto._proc_alive():                          # one league season at a time: this one starts when that run ends, whenever that is
