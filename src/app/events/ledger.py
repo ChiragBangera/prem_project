@@ -32,10 +32,14 @@ def failures(store: Any, league: str, season: int) -> dict[int, dict]:
     return {int(k): v for k, v in (store.kv_get(_key(league, season)) or {}).items()}
 
 
-def note_failure(store: Any, league: str, season: int, game: int, *, label: str, date: str | None, error: str, now: float) -> dict:
+def note_failure(store: Any, league: str, season: int, game: int, *, label: str, date: str | None, error: str, now: float, asked: bool = False) -> dict:
+    """Remember a failed try. One a person ``asked`` for soon after the last does not count towards :data:`MAX_ATTEMPTS`: pressing the button
+    a few times while the site is out must not park its matches."""
     book = store.kv_get(_key(league, season)) or {}
     entry = book.get(str(game)) or {"attempts": 0, "skip": False}
-    entry.update(label=label, date=date, error=error[:200], at=now, attempts=int(entry.get("attempts", 0)) + 1)
+    tried = int(entry.get("attempts", 0))
+    counts = not (asked and tried and now - float(entry.get("at", 0.0)) < RETRY_AFTER)
+    entry.update(label=label, date=date, error=error[:200], at=now, attempts=tried + counts)
     book[str(game)] = entry
     store.kv_set(_key(league, season), book)
     return entry

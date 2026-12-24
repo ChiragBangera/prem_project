@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 
 from types import SimpleNamespace
 
@@ -407,8 +408,12 @@ def test_asked_by_a_person_the_list_is_read_anew_and_a_match_that_failed_is_trie
 def test_asked_by_a_person_a_match_left_out_or_waiting_for_a_decision_stays_so(events, tmp_path):
     run(events, reader_for(tmp_path, 2, empty=[100, 101]), tmp_path)
     L.set_skip(events.store, "EPL", 2025, 100, True)
-    for _ in range(L.MAX_ATTEMPTS + 1):
+    tried = L.failures(events.store, "EPL", 2025)[101]
+    for _ in range(L.MAX_ATTEMPTS + 1):                                  # pressed again and again while the site is out: that does not use up the match's tries
         reader = reader_for(tmp_path, 2, empty=[101])
         run(events, reader, tmp_path, asked=True)
-        assert 100 not in reader.event_calls
+        assert reader.event_calls == [101] and L.failures(events.store, "EPL", 2025)[101]["attempts"] == tried["attempts"]
+    for day in range(1, L.MAX_ATTEMPTS + 1):
+        reader = reader_for(tmp_path, 2, empty=[101])
+        run(events, reader, tmp_path, asked=True, clock=lambda day=day: time.time() + day * 86400)
     assert reader.event_calls == []                                      # tried often enough: it is for a person to say, match by match
