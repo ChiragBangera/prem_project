@@ -311,13 +311,20 @@ class AutoSync:
     def run_now(self) -> int:
         """A person pressed "Update now": look at once, and ask again for whatever is waiting out a failure (the growing delay is for the
         updater's own retries, not for someone who asks). The count of failures stays, so the delay carries on from where it was if this
-        try fails too. Sofascore's cooldown is never bypassed. Returns how many waiting things are tried again."""
+        try fails too. A league season WhoScored had nothing for at the last look is looked at again too. Sofascore's cooldown is never
+        bypassed. Returns how many waiting things are tried again."""
         now = self._clock()
         released = 0
         for key, fail in self.store.kv_prefix(FAIL_PREFIX).items():
             if key != FAIL_PREFIX + "running" and fail and fail.get("next_try", 0) > now:
                 self.store.kv_set(key, {**fail, "next_try": now})
                 released += 1
+        if self.events_enabled() and not ledger.control(self.store).get("paused"):
+            reading = self._proc_key if self._proc_alive() else None      # the note of the run under way is about what it is finding out now
+            for code, season, _finished, not_before in self._backfill():
+                if not_before > now and (code, season) != reading:
+                    self.store.kv_delete(EVENT_RUN_PREFIX + f"{code}:{season}")
+                    released += 1
         self.wb.repo.release_holds()
         self.wake()
         return released
@@ -438,6 +445,13 @@ class AutoSync:
         previous = self.store.kv_get(FAIL_PREFIX + key) or {"n": 0}
         n = previous["n"] + 1
         self.store.kv_set(FAIL_PREFIX + key, {"n": n, "error": error[:200], "at": self._clock(), "next_try": self._clock() + min(BACKOFF_MAX, BACKOFF_BASE * 2 ** (n - 1))})
+
+    def _last_look(self, prefix: str, key: str) -> dict:
+        """The note of the last run for this league season, unless that run failed: such a run found out nothing, so nothing is to be held back
+        for it. (A failing run takes its note away itself; before 3.1.0 it did not, and those notes are still in people's stores.)"""
+        last = self.store.kv_get(prefix + key) or {}
+        failed = self.store.kv_get(FAIL_PREFIX + "events:" + key) or {}
+        return {} if failed.get("at", 0) >= last.get("at", 0) else last
 
     def _ok(self, key: str) -> None:
         if self.store.kv_get(FAIL_PREFIX + key) is not None:
@@ -751,7 +765,7 @@ class AutoSync:
                 if self._in_backoff(key):
                     continue
                 played = self.wb.fill.cached(code, season)
-                last = self.store.kv_get(EVENT_RUN_PREFIX + f"{code}:{season}") or {}
+                last = self._last_look(EVENT_RUN_PREFIX, f"{code}:{season}")
                 if played is None:
                     if back == 0 or self._in_backoff(f"{code}:{season}"):    # an earlier season is only worth WhoScored's list when Understat cannot give it
                         out.append((code, season, 0, last.get("at", 0) + EVENT_RECHECK if last else 0.0))
@@ -776,7 +790,7 @@ class AutoSync:
             key = f"{code}:{season}"
             if (code not in prefs["leagues"] and code not in prefs["results"]) or self._in_backoff(f"events:{key}"):
                 continue
-            last = float((self.store.kv_get(LIST_RUN_PREFIX + key) or {}).get("at", 0))
+            last = float(self._last_look(LIST_RUN_PREFIX, key).get("at", 0))
             out.append((code, season, max(ML.stamp(self.store, code, season), last) + LIST_AGE))
         return out
 

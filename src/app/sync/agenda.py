@@ -21,7 +21,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.data import matchclock
-from app.events import ledger
+from app.events import ledger, matchlist
 from app.leagues import LEAGUES, current_season, league_names, named, season_label
 from app.running.sofa import TOURNAMENTS
 from app.sync.budget import SOURCE_NAMES
@@ -264,8 +264,8 @@ class _Agenda:
         return got
 
     def update(self) -> dict:
-        """What pressing "Update now" does. It looks at once, at everything that is due, and asks again whatever is waiting out a failure;
-        it does not lift a pause, a limit, Sofascore's own rest, or read anything that was not chosen."""
+        """What pressing "Update now" does. It looks at once, at everything that is due, and asks again whatever is waiting out a failure
+        or was not there at the last look; it does not lift a pause, a limit, Sofascore's own rest, or read anything that was not chosen."""
         will: list[str] = []
         wont: list[str] = []
         brief: list[str] = []
@@ -338,6 +338,22 @@ class _Agenda:
     def _tables(keys: list[tuple[str, int]]) -> str:
         return f"the league table{'s' if len(keys) > 1 else ''} of {named(keys)}"
 
+    def _ws_failing(self) -> list[tuple[str, int]]:
+        """The league seasons chosen from WhoScored whose last run failed, whether or not the wait after that is over, and that still lack something."""
+        from app.sync.autosync import LIST_AGE
+
+        chosen = self.prefs["events"]
+
+        def lacks(code: str, season: int) -> bool:
+            row = self.plan.get((code, season))
+            if code in chosen["leagues"] and (row is None or row.get("events_left")):
+                return True
+            return season == self.season and matchlist.stamp(self.store, code, season) + LIST_AGE <= self.now
+
+        keys = [(code, self.season - back) for back in range(chosen["seasons_back"] + 1) for code in chosen["leagues"]]
+        keys += [(code, self.season) for code in chosen["results"] if code not in chosen["leagues"]]
+        return [(code, season) for code, season in keys if self._fail(f"events:{code}:{season}") and lacks(code, season)]
+
     def _update_whoscored(self, will: list[str], wont: list[str], brief: list[str]) -> float:
         if not self.events_on:
             return 0.0
@@ -356,16 +372,20 @@ class _Agenda:
             will.append(f"Read {_count(len(targets), 'match', 'matches')} of {named([(code, season)])} from WhoScored, just finished or at half time")
         left = self.auto.budget.left("whoscored")
         reading = self.auto._proc_key if self.auto._proc_alive() else None
+        failing = [key for key in self._ws_failing() if key != reading]
+        if failing and left > 0:
+            seconds += LIST_SECONDS * len(failing)
+            will.append(f"Ask WhoScored once more for {named(failing)}, because the last try failed. If it answers, what is missing follows")
+            brief.append("WhoScored, asked again")
+        elif failing:
+            wont.append(f"WhoScored: {named(failing)} wait{'s' if len(failing) == 1 else ''} for tomorrow, because the daily limit you set is used up")
         reads: dict[tuple[str, int], int] = {}
-        for (code, season), (finished, at) in self.backfill.items():
-            if (code, season) == reading:
-                continue                                        # the run under way is reading these
+        for (code, season), (finished, _at) in self.backfill.items():       # also one it had nothing for at the last look: a person asks, so it looks again
+            if (code, season) == reading or (code, season) in failing:
+                continue                                        # the run under way is reading these; the others were named above
             row = self.plan.get((code, season), {})
             missing = row.get("events_left") or 0
-            if at > self.now:
-                wont.append(f"WhoScored: {_count(missing, 'match', 'matches')} of {named([(code, season)])}, because it did not have them at the last look" if missing
-                            else f"WhoScored: {named([(code, season)])}, because it had nothing at the last look")
-            elif left <= 0:
+            if left <= 0:
                 wont.append(f"WhoScored: {_count(missing, 'match', 'matches')} of {named([(code, season)])} wait for tomorrow, because the daily limit you set is used up")
             elif not finished:
                 seconds += LIST_SECONDS
@@ -379,7 +399,7 @@ class _Agenda:
             matches += n
             what = f"Read {_count(n, 'missing match', 'missing matches')}"
             will.append(f"{what} of {named(reads)} from WhoScored" if len(reads) == 1 else f"{what} from WhoScored, one league season after the other: {named(reads)}")
-        lists = [(code, self.season) for code, at in self.lists.items() if at <= self.now and (code, self.season) not in self.backfill]
+        lists = [(code, self.season) for code, at in self.lists.items() if at <= self.now and (code, self.season) not in self.backfill and (code, self.season) not in failing]
         if lists:
             seconds += len(lists) * LIST_SECONDS
             names += len(lists)

@@ -13,7 +13,7 @@ from app.events import matchlist as ML
 from app.jobs import JobManager
 from app.leagues import LEAGUES
 from app.sync.agenda import agenda
-from app.sync.autosync import BACKOFF_BASE, EVENT_REST, LIST_AGE, AutoSync
+from app.sync.autosync import BACKOFF_BASE, EVENT_REST, EVENT_RUN_PREFIX, FAIL_PREFIX, LIST_AGE, LIST_RUN_PREFIX, AutoSync
 
 from .conftest import raw_league
 from .test_autosync import Proc, make, run
@@ -479,5 +479,116 @@ def test_matches_the_site_would_not_give_are_not_called_matches_it_does_not_have
         wb.events.set_status("EPL", SEASON, done=0, failed=5, last_error="Leeds v Fulham: no events returned", stopped="5 matches in a row failed")
         cell = cells(agenda(wb.auto), "whoscored")["EPL"]
         assert cell["state"] == "held" and "had none" not in cell["why"] and "Leeds v Fulham: no events returned" in cell["why"]
+
+    going(body)
+
+
+# ------------------------------------------------------------------ trying WhoScored again by hand
+
+
+def only_epl(choice="full"):
+    return {"leagues": ["EPL"], "events": {"enabled": True, "choice": {lg: choice if lg == "EPL" else "off" for lg in LEAGUES}, "seasons_back": 0}}
+
+
+def runs(spawned, *, lists=False) -> int:
+    """How many times WhoScored was asked for matches (or, with ``lists``, for the fixtures and results alone)."""
+    return len([c for c in spawned if "events" in c and ("--list-only" in c) == lists])
+
+
+async def cycle(wb, spawned, *, lists=False) -> int:
+    """One look of the updater, to the end of what it started."""
+    await wb.auto.run_once()
+    await asyncio.gather(*wb.auto._reapers)
+    return runs(spawned, lists=lists)
+
+
+def test_update_now_reads_whoscored_again_though_it_had_nothing_at_the_last_look(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, spawned, now = app(tmp_path, monkeypatch, **only_epl())
+        wbs.append(wb)
+        assert await cycle(wb, spawned) == 1                                                      # it ends well and stores nothing
+        now[0] += EVENT_REST + 1
+        assert await cycle(wb, spawned) == 1 and cells(agenda(wb.auto), "whoscored")["EPL"]["state"] == "held"      # by itself it waits
+        said = agenda(wb.auto)["update"]
+        assert any("WhoScored" in w and "Premier League" in w for w in said["will"]) and any("WhoScored" in b for b in said["brief"])
+        assert not any("last look" in w for w in said["wont"])
+        now[0] += EVENT_REST + 1
+        wb.auto.run_now()
+        assert await cycle(wb, spawned) == 2                                                      # a person asks: it is read
+        now[0] += EVENT_REST + 1
+        assert await cycle(wb, spawned) == 2                                                      # once, and then it waits again
+
+    going(body)
+
+
+@pytest.mark.parametrize("choice", ["full", "results"])
+def test_update_now_says_that_it_asks_whoscored_again_after_a_failure_and_does(tmp_path, monkeypatch, choice):
+    async def body(wbs):
+        wb, _provider, spawned, now = app(tmp_path, monkeypatch, proc=lambda: Proc(code=2), **only_epl(choice))
+        wbs.append(wb)
+        assert await cycle(wb, spawned, lists=choice == "results") == 1
+        now[0] += EVENT_REST + 1
+        said = agenda(wb.auto)["update"]
+        assert any("WhoScored once more" in w and "Premier League" in w for w in said["will"]) and "WhoScored, asked again" in said["brief"] and said["seconds"] > 0
+        wb.auto.run_now()
+        assert await cycle(wb, spawned, lists=choice == "results") == 2
+
+    going(body)
+
+
+@pytest.mark.parametrize("choice, prefix", [("full", EVENT_RUN_PREFIX), ("results", LIST_RUN_PREFIX)])
+def test_a_failed_run_noted_as_a_look_by_an_earlier_version_holds_nothing(tmp_path, monkeypatch, choice, prefix):
+    """Until 3.1.0 a run that failed left the same note as one that found nothing, and the note outlived the update: the laptop it was fixed for still waited."""
+    async def body(wbs):
+        wb, _provider, spawned, now = app(tmp_path, monkeypatch, **only_epl(choice))
+        wbs.append(wb)
+        monkeypatch.setattr(wb.auto, "_start_events", _nothing)
+        await wb.auto.run_once()                                                                  # Understat's table: the season is known
+        monkeypatch.undo()
+        monkeypatch.setattr(AutoSync, "events_capability", staticmethod(lambda: {"available": True, "reason": None, "browser": "/bin/true"}))
+        finished = wb.auto._finished(wb.fill.cached("EPL", SEASON))
+        wb.store.kv_set(f"{prefix}EPL:{SEASON}", {"played": finished, "stored": 0, "at": now[0] - 1000})
+        wb.store.kv_set(f"{FAIL_PREFIX}events:EPL:{SEASON}", {"n": 2, "error": "the fetcher exited with status 2", "at": now[0] - 900, "next_try": now[0] - 300})
+        assert cells(agenda(wb.auto), "whoscored")["EPL"]["state"] == "due"
+        assert await cycle(wb, spawned, lists=choice == "results") == 1
+
+    going(body)
+
+
+async def _nothing(*_a, **_k):
+    return None
+
+
+def test_update_now_leaves_a_run_under_way_and_a_pause_alone(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, spawned, now = app(tmp_path, monkeypatch, proc=Running, **only_epl())
+        wbs.append(wb)
+        await wb.auto.run_once()
+        assert wb.auto._proc_alive()
+        wb.auto.run_now()
+        await wb.auto.run_once()
+        wb.auto._proc.returncode = 0
+        await asyncio.gather(*wb.auto._reapers)
+        now[0] += EVENT_REST + 1
+        assert runs(spawned) == 1
+        await wb.auto.run_once()
+        assert runs(spawned) == 1                                                          # what it found out still counts
+        wb.auto.pause_events(True)
+        wb.auto.run_now()
+        await wb.auto.run_once()
+        assert runs(spawned) == 1 and any("you paused it" in w for w in agenda(wb.auto)["update"]["wont"])
+
+    going(body)
+
+
+def test_a_failure_with_nothing_left_to_read_is_no_promise(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, _spawned, now = app(tmp_path, monkeypatch, **only_epl("results"))
+        wbs.append(wb)
+        await wb.auto.run_once()
+        rows = listed(raw_league(), done=2)
+        wb.events.put_list("EPL", SEASON, ML.from_schedule(rows), fetched_at=now[0])          # read a moment ago
+        wb.store.kv_set(f"{FAIL_PREFIX}events:EPL:{SEASON}", {"n": 1, "error": "x", "at": now[0], "next_try": now[0] + 300})
+        assert not any("WhoScored" in b for b in agenda(wb.auto)["update"]["brief"])
 
     going(body)
