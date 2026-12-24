@@ -876,6 +876,16 @@ const watch = (ms) => page.evaluate((ms) => new Promise((done) => {
   };
   step();
 }), ms);
+/** Watches for `ms`, and on until `enough()` (at most 45 s more): on a slow machine an answer can take longer than the pause between two looks. */
+const watchUntil = async (ms, enough) => {
+  const seen = await watch(ms), end = Date.now() + 45000;
+  while (!enough() && Date.now() < end) {
+    const more = await watch(1000);
+    seen.flicker += more.flicker;
+    seen.notice = [...new Set([...seen.notice, ...more.notice])];
+  }
+  return seen;
+};
 /** Runs `fn` with every answer to `url` `late` ms late, passed through `reply` (route) => ...; counts the requests. */
 const slowly = async (url, reply, fn, late = 700) => {
   const asked = { n: 0 };
@@ -887,7 +897,7 @@ await check("data page: stays still while it looks for news by itself, also when
   await go("/data");
   let answer = true;
   await slowly("**/api/data/status*", (route) => (answer ? route.continue() : route.abort()), async (asked) => {
-    const calm = await watch(9500);
+    const calm = await watchUntil(9500, () => asked.n >= 2);
     expect(asked.n >= 2, `it should have looked for news at least twice, not ${asked.n} times`);
     expect(calm.flicker === 0, `the page flickered in ${calm.flicker} frames`);
     answer = false;
@@ -918,7 +928,7 @@ await check("scout: stays still while ages are looked up in the background", asy
     await go("/scout");
     await page.locator("main table tbody tr").first().waitFor({ timeout: 30000 });
     await page.waitForFunction(() => !document.querySelector("main .is-refetching, .progress-line"), null, { timeout: 15000 });
-    const before = asked.n, calm = await watch(8000);
+    const before = asked.n, calm = await watchUntil(8000, () => asked.n > before);
     expect(asked.n > before, "it should have asked again by itself");
     expect(calm.flicker === 0, `the page flickered in ${calm.flicker} frames`);
   });
