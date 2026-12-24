@@ -625,7 +625,7 @@ table.choices.is-busy { opacity: 0.6; }
 .choices thead td { background: var(--surface-2); }
 .choices thead th > .xsmall { display: block; margin-top: 2px; }
 .grid-source { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 28px; font-size: var(--fs-lg); }
-.grid-source .btn { margin-left: auto; }
+.grid-does { display: flex; gap: 4px; margin-left: auto; }
 .grid-status th { font-size: var(--fs-sm); font-weight: 600; color: var(--ink-3); }
 .grid-status th, .grid-status td { padding-top: 7px; padding-bottom: 7px; }
 .choices .grid-group th { width: auto; padding-top: 16px; padding-bottom: 7px; font-size: var(--fs-md); font-weight: 650; border-top: 1px solid var(--line-2); }

@@ -103,17 +103,19 @@ function Cell({ source, cell, control, still, overall }) {
   </td>`;
 }
 
-/** The head of a column: the source, what it gives, its state over all leagues, and for WhoScored the brake. */
-function Head({ source, agenda, auto, busy, run }) {
+/** The head of a column: the source, what it gives, its state over all leagues, and for WhoScored the brake and, while it waits, a way not to. */
+function Head({ source, agenda, auto, busy, run, runNow }) {
   const overall = sourceState(agenda, source.key);
   // Sofascore's matches come a few at a time and seldom all: "up to date" would promise more than there is
   const b = source.key === "sofascore" && overall === "ok" ? { word: "On", tone: "good" } : badge({ state: overall }) || { word: "Off", tone: "outline" };
   const paused = Boolean(auto.events.control?.paused);
   const brake = source.key === "whoscored" && overall !== "off" && overall !== "unavailable" && !agenda.held;
+  const waits = brake && !paused && ["waiting", "held"].includes(overall);
   return html`<th scope="col">
     <span class="grid-source"><b>${source.name}</b><${Badge} tone=${b.tone}>${b.word}</${Badge}>
-      ${brake ? html`<${Button} size="sm" kind=${paused ? undefined : "quiet"} icon=${paused ? "play" : "pause"} disabled=${busy} title=${paused ? "Read on from where it stopped" : "Stop after the match in hand; nothing is read until you resume"}
-        onClick=${() => run(() => api.post("/api/events/pause", { paused: !paused }))}>${paused ? "Resume" : "Pause"}</${Button}>` : null}</span>
+      ${brake ? html`<span class="grid-does">${waits ? html`<${Button} size="sm" icon="refresh" disabled=${busy || !agenda.update.possible} title="Ask WhoScored again now, without waiting for its next moment" onClick=${runNow}>Try now</${Button}>` : null}
+        <${Button} size="sm" kind=${paused ? undefined : "quiet"} icon=${paused ? "play" : "pause"} disabled=${busy} title=${paused ? "Read on from where it stopped" : "Stop after the match in hand; nothing is read until you resume"}
+        onClick=${() => run(() => api.post("/api/events/pause", { paused: !paused }))}>${paused ? "Resume" : "Pause"}</${Button}></span>` : null}</span>
     <span class="xsmall muted">${source.gives}</span>
   </th>`;
 }
@@ -139,7 +141,7 @@ export function Updates({ status, reload }) {
     </div>
     <table class=${cls("choices", busy && "is-busy")}>
       <caption class="sr-only">For each source: what it is doing, what was asked for from it for each league, and where that stands</caption>
-      <thead><tr><td></td>${SOURCES.map((s) => html`<${Head} key=${s.key} source=${s} agenda=${agenda} auto=${auto} busy=${busy} run=${run} />`)}</tr></thead>
+      <thead><tr><td></td>${SOURCES.map((s) => html`<${Head} key=${s.key} source=${s} agenda=${agenda} auto=${auto} busy=${busy} run=${run} runNow=${runNow} />`)}</tr></thead>
       <${Status} agenda=${agenda} />
       <tbody>
         <tr class="grid-group"><th scope="rowgroup" colspan="4">What you asked for <span class="muted">in ${agenda.leagues[0]?.label}</span></th></tr>
