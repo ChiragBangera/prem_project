@@ -73,13 +73,13 @@ def set_skip(store: Any, league: str, season: int, game: int, skip: bool) -> dic
     return entry
 
 
-def due(entry: dict | None, now: float) -> bool:
-    """Whether the fetcher may try this match again by itself."""
+def due(entry: dict | None, now: float, *, asked: bool = False) -> bool:
+    """Whether the fetcher may try this match again by itself; ``asked`` (by a person, for all that is missing) does not wait out the hours."""
     if entry is None:
         return True
     if entry.get("skip"):
         return False
-    return int(entry.get("attempts", 0)) < MAX_ATTEMPTS and now - float(entry.get("at", 0.0)) >= RETRY_AFTER
+    return int(entry.get("attempts", 0)) < MAX_ATTEMPTS and (asked or now - float(entry.get("at", 0.0)) >= RETRY_AFTER)
 
 
 def waiting_for_person(entry: dict) -> bool:

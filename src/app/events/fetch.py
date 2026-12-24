@@ -384,7 +384,7 @@ def sync_season(
     limit: int | None = None, pause: float = 10.0, max_failures: int = 5, reader=None, log: Callable[[str], None] = print,
     sleep: Callable[[float], None] = time.sleep, only: set[int] | None = None, stop: Callable[[], str | None] | None = None,
     allowance: Callable[[], int] | None = None, on_fetched: Callable[[], None] | None = None, clock: Callable[[], float] = time.time,
-    cached_under: float = 2.0,
+    cached_under: float = 2.0, asked: bool = False,
 ) -> dict:
     """Fetch every finished match of a league-season that is not stored yet. Returns the final status.
 
@@ -393,7 +393,8 @@ def sync_season(
 
     Politeness: between two matches it waits ``pause`` to twice ``pause`` seconds (at random, so the visits do not tick like a machine).
     A match that failed before is skipped until it is due again (see :mod:`app.events.ledger`), unless it is in ``only``, which also limits
-    the run to those matches (a person asked for them). ``stop`` is asked before every match and ends the run when it gives a reason
+    the run to those matches (a person asked for them). ``asked``: a person asked for all that is missing, now, so the match list is read
+    from the site however new the stored one is, and a match that failed is not left alone until it is due. ``stop`` is asked before every match and ends the run when it gives a reason
     (paused, stopped); ``allowance`` says how many more matches today's budget allows, and ``on_fetched`` is told of each one read from the site.
     """
     events.set_status(league, season, running=True, started=time.time(), done=0, failed=0, last_error=None, stalled=False, stopped=None)
@@ -407,7 +408,7 @@ def sync_season(
             for gid in sorted(set(events.match_ids(league, season)) - before):
                 events.derive(league, season, gid)
         reader = reader or make_reader(league, season, data_dir=data_dir, browser=browser, headless=headless)
-        fresh = list_is_fresh(events.match_list(league, season), clock())
+        fresh = not asked and list_is_fresh(events.match_list(league, season), clock())
         log(f"Reading the {league} {season} match list ({'from cache' if fresh else 'a few pages'})...")
         rows = read_list(reader, league, season, cached=fresh, log=log, now=clock())
         _keep_list(events, reader, league, season, rows)
@@ -420,7 +421,7 @@ def sync_season(
             todo = [r for r in missing if int(r["game_id"]) in only]
             waiting = 0
         else:
-            todo = [r for r in missing if L.due(book.get(int(r["game_id"])), now)]
+            todo = [r for r in missing if L.due(book.get(int(r["game_id"])), now, asked=asked)]
             waiting = len(missing) - len(todo)
             todo.sort(key=lambda r: str(r.get("date") or ""), reverse=True)    # the newest first: they are what people open, and form and results rest on them
         if limit is not None:
