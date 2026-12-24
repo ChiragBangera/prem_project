@@ -93,7 +93,7 @@ A terminal window opens and stays open while the app runs; closing it, or pressi
 | --- | --- |
 | `uv` is "not found" or "not recognized" | Open a **new** terminal after installing it. |
 | `Prem Lab could not start: port 8000 is probably in use` | Prem Lab may already be running: open `http://127.0.0.1:8000`. Otherwise use another port: `uv run prem serve --port 8001`. |
-| "Understat cannot be read right now" | Understat, the source of xG, does not answer. Press **Use WhoScored**: fixtures and results arrive within minutes, and players, passing and defending fill in match by match while the app is open. Only xG stays blank until Understat is back. |
+| "Understat cannot be read right now" | Understat, the source of xG, does not answer. Press **Use WhoScored** (it switches it on for the league you are looking at): fixtures and results arrive within minutes, and players, passing and defending fill in match by match while the app is open. Only xG stays blank until Understat is back. |
 | Pages are empty, or something does not load | The data comes from public websites that can be slow or change. Run `uv run prem doctor`: it says which step failed. The app keeps what it already stored and tries again later. |
 | The browser did not open | Open the address the terminal printed, `http://127.0.0.1:8000/`. |
 | Double-clicking the icon does nothing | Run step 4 in a terminal instead. It does the same, and any message stays on the screen. |
@@ -138,7 +138,7 @@ Then open `http://127.0.0.1:8000` yourself (Docker cannot open your browser). Ad
 
 #### Event data
 
-Understat records shots and expected goals. WhoScored adds every pass, duel, tackle and carry: the passing and defending numbers, possession, pressing and the pitch maps. It also keeps results, tables and totals up to date while Understat is down. Switch it on from the app's Data page (or with **Use WhoScored**, when a page offers it). It needs **Google Chrome, Chromium or Brave** (Microsoft Edge, although it comes with Windows, does not work for this) and the extra packages from step 3. There is no daily limit: a match takes about 25 seconds, so a season is complete after a few hours with the app open, and the current matches come first. On the Data page you can pause it, set a limit, retry a match or link a player by hand. It is for personal use only. A plain `uv sync` removes the extra packages again, so use `uv sync --extra events` when you update. See [docs/data.md](docs/data.md#event-data-optional-passes-duels-tackles-carries-and-maps) for more.
+Understat records shots and expected goals. WhoScored adds every pass, duel, tackle and carry: the passing and defending numbers, possession, pressing and the pitch maps. It also keeps results, tables and totals up to date while Understat is down. Choose the leagues on the app's Data page, under **What you asked for** (or start one with **Use WhoScored**, when a page offers it). It needs **Google Chrome, Chromium or Brave** (Microsoft Edge, although it comes with Windows, does not work for this) and the extra packages from step 3. There is no daily limit: a match takes about 25 seconds, so a season is complete after a few hours with the app open, and the current matches come first. On the Data page you can pause it, set a limit, retry a match or link a player by hand. It is for personal use only. A plain `uv sync` removes the extra packages again, so use `uv sync --extra events` when you update. See [docs/data.md](docs/data.md#event-data-optional-passes-duels-tackles-carries-and-maps) for more.
 
 </details>
 
@@ -150,7 +150,7 @@ Every page opens with findings, then the evidence.
 - **League** and **Matches**: standings read three ways (results, expected, style) and the table race; every match as a compact card, and for each a full report: the deserved result, the xG race, the shot map and how each side played.
 - **Scout** and **Teams**: explorers that list everyone and leave every filter, lens, sort and column to you. Percentiles compare a player only with his own role, a team only with its own league and season.
 - **Team** and **Player** pages: a team's overview, style and pitch maps, chances, matches and history; a player's profile against role peers, maps, finishing luck and statistically similar players.
-- **Compare**, **Shortlist**, **Dictionary** (every number defined, with its formula and what a typical value looks like) and **Data** (what is stored, what the updater did, what failed).
+- **Compare**, **Shortlist**, **Dictionary** (every number defined, with its formula and what a typical value looks like) and **Data** (what you asked for, what is being read and when, what is stored, what failed).
 
 Press `/` or `Ctrl`/`⌘` + `K` anywhere to search players, teams and pages. The address bar carries a page's state (filters, sort, columns, scope), so any view can be bookmarked or sent to someone. Every page and control is described in [docs/features.md](docs/features.md).
 
