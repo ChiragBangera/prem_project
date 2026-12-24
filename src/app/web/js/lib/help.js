@@ -216,9 +216,9 @@ export const HELP = {
     bad: "Problems listed under 'Needs attention' are retried by themselves with a growing delay; a season that does not exist yet is not a problem.",
   },
   "What is on this computer": {
-    what: "Each league season stored, and how complete each layer is: league data, match pages (scorers, shots, positions) and event data (maps, passing, duels).",
-    good: "Bars full for the finished seasons you care about.",
-    bad: "A part-filled bar for a live season is normal: it fills as matches are played and fetched.",
+    what: "Each league season stored, and of the matches played so far how many are here: results, match pages (scorers, shots and xG) and event data (maps, passing, duels). Matches played are counted from the fixture list.",
+    good: "Full bars for what you chose above.",
+    bad: "A part-filled bar means matches are still missing: they are being read, their source does not answer, or it is off for that league.",
   },
 
   // Compare

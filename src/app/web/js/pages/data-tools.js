@@ -1,4 +1,4 @@
-// Data page tools: fetch on demand, check the connection, background enrichment (squad lists, ages, positions), birthdates and event-data coverage.
+// Data page tools: fetch on demand, check the connection, background enrichment (squad lists, ages, positions) and birthdates.
 import { html, useEffect, useState } from "../lib/html.js";
 import { api, invalidate } from "../lib/api.js";
 import { leagueName } from "../lib/scope.js";
@@ -37,7 +37,7 @@ export function SyncCard({ status, meta, onStarted }) {
     setError(null);
     try { setJob(await api.post("/api/data/sync", { leagues: picked, seasons: years, force })); } catch (e) { setError(e); }
   };
-  return html`<${Card} title="Fetch league seasons now" sub="The updater already keeps the current and the previous season fresh. Use this to load older seasons or other leagues, or to refresh something straight away. It reads at a polite pace and keeps going if you leave the page.">
+  return html`<${Card} title="Fetch league seasons now" sub="Reads the league table, player and team totals and squad lists of the seasons you pick, once. It changes nothing about what is kept up to date, and reads no match pages. The result also shows at the top of this page.">
     ${blocked ? html`<${Notice} tone="warn" icon="alert">${status.mode.demo ? "Demo mode: everything is synthetic and there is nothing to fetch. Start the app without --demo to load real data." : "Offline mode is on: fetching is disabled."}</${Notice}>` : null}
     <div class="stack" style=${{ "--gap": "16px", marginTop: blocked ? "14px" : 0 }}>
       <${Field} label="Leagues"><div class="chipgroup">${leagues.map((l) => html`<button type="button" class="chip" key=${l.code} aria-pressed=${String(picked.includes(l.code))} onClick=${() => toggle(picked, setPicked, l.code)}>${l.name}</button>`)}</div></${Field}>
@@ -48,7 +48,7 @@ export function SyncCard({ status, meta, onStarted }) {
         ${error ? html`<span class="small" style=${{ color: "var(--crit-ink)" }}>${error.message}</span>` : null}
       </div>
       ${job ? html`<div class="jobbox">
-        <div class="row between"><b>${job.label}</b><${Badge} tone=${job.state === "running" ? "accent" : job.failed ? "warn" : "good"}>${job.state}</${Badge}></div>
+        <div class="row between"><b>${job.label}</b><${Badge} tone=${job.state === "running" ? "accent" : job.failed ? "warn" : "good"}>${{ running: "Fetching", finished: job.failed ? "Partly fetched" : "Fetched", failed: "Not fetched" }[job.state] || job.state}</${Badge}></div>
         <${Progress} done=${job.done} total=${job.total} failed=${job.failed} />
         <div class="xsmall muted">${job.done} of ${job.total} done${job.failed ? `, ${job.failed} failed` : ""} · ${job.elapsed}s</div>
         <pre class="joblog">${job.log.join("\n") || "Waiting for the first response…"}</pre>
@@ -132,38 +132,5 @@ export function Birthdates({ status, meta }) {
         </div>`;
       })}
     </div>` : html`<p class="small muted">${status.mode.demo ? "Demo mode: ages come from the demo world." : status.mode.offline ? "Offline mode: squad lists are not fetched." : "None fetched yet. They are fetched in the background (about 20 requests for a league and season)."}</p>`}
-  </${Card}>`;
-}
-
-/** Event data per league season: how many matches are stored, how well players link to Understat's, and who could not be placed. */
-export function EventData({ status, meta }) {
-  const order = meta.meta.leagues.map((l) => l.code);
-  const items = [...(status.events || [])].sort((a, b) => order.indexOf(a.league) - order.indexOf(b.league) || b.season - a.season);   // league order, newest season first
-  const now = Date.now() / 1000;
-  const demo = status.mode.demo;
-  return html`<${Card} title=${demo ? "Event data: what is stored" : "Event data (WhoScored): what is stored"}
-    sub=${demo ? "Passes, duels, tackles, carries and pitch positions, in the same shape the real app reads from WhoScored. In the demo world they are generated here, in the background, and nothing is downloaded. Every metric and map is worked out from the stored matches."
-      : "Passes, duels, tackles, carries and pitch positions. Each match is fetched once, kept whole, and every metric and map is worked out from it here, so nothing is asked for again."}>
-    ${items.length ? html`<div class="stack" style=${{ "--gap": "18px" }}>
-      ${items.map((e) => {
-        const run = e.status || {};
-        const total = run.finished_matches ?? e.total ?? null;
-        const state = run.running ? (demo ? "Generating now" : "Fetching now") : run.stalled ? "Stopped" : total && e.matches === total ? "Caught up" : "Stored";
-        return html`<div key=${e.league + e.season} class="stack" style=${{ "--gap": "6px" }}>
-          <div class="row between"><b>${leagueName(meta.meta, e.league)} ${seasonLabel(e.season)}</b><${Badge} tone=${state === "Caught up" ? "good" : run.running ? "accent" : "outline"}>${state}</${Badge}></div>
-          ${run.finished_matches && e.matches <= total ? html`<${Progress} done=${e.matches} total=${total} />` : null}
-          <div class="row between xsmall muted">
-            <span>${e.matches} matches stored${run.running && run.total ? ` · this run: ${run.done || 0} of ${run.total}` : ""}${run.failed ? ` · ${run.failed} failed` : ""}</span>
-            <span>${run.running ? "" : run.updated ? `Last run ${relTime(now - run.updated)}` : ""}</span>
-          </div>
-          ${e.linked != null ? html`<div class="xsmall muted"><b class="num">${e.linked}</b> players matched to Understat${e.unlinked_n ? `, ${e.unlinked_n} with 90+ minutes could not be matched safely and are left out` : ""}.</div>` : null}
-          ${e.pending_matches ? html`<div class="xsmall muted">${plural(e.pending_matches, "fixture")} awaiting Understat results.</div>` : null}
-          ${run.last_error ? html`<div class="xsmall muted">Last error: ${run.last_error}</div>` : null}
-          ${e.unlinked?.length ? html`<details class="xsmall"><summary class="muted">Players left out (link them by hand in Needs your eye, below)</summary>
-            <ul class="plain">${e.unlinked.map((u) => html`<li key=${u.id}>${u.name} <span class="muted">· ${u.teams.join(" / ")} · ${Math.round(u.minutes)} min${u.candidates?.length > 1 ? " · ambiguous name" : ""}</span></li>`)}</ul></details>` : null}
-        </div>`;
-      })}
-    </div>` : demo ? html`<p class="small muted">${status.mode.demo_events ? "Nothing generated yet: the demo world starts filling this in a few seconds after it starts, current seasons first." : "Switched off for this run (PREM_DEMO_EVENTS=0), so event metrics are blank in the demo world."}</p>`
-      : html`<p class="small muted">Nothing stored yet. Switch event data on above (it needs Chrome, Chromium or Brave, and the optional <code>events</code> extra), or run <code>uv run --extra events prem events sync --league EPL --seasons ${meta.meta.current_season}</code> once.</p>`}
   </${Card}>`;
 }
