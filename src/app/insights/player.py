@@ -168,7 +168,7 @@ def player_insights(row: dict, *, finishing: dict | None = None, career: Sequenc
                 evidence=[ev("Minutes/app", row["mins_per_app"]), ev("Appearances", row["games"])], entities=ent, link=link))
 
     # -- trend versus previous season
-    seasons = [c for c in career if c["minutes"] >= 600]
+    seasons = [c for c in career if c.get("xg_minutes", c["minutes"]) >= 600]      # the minutes that have xG
     if len(seasons) >= 2:
         prev, cur = seasons[-2], seasons[-1]
         key = "npxg90" if group == "ATT" else "xa90" if group == "MID" else "xgbuildup90"

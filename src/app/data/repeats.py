@@ -111,7 +111,7 @@ def _player_once(p: PlayerSeason, surplus: list[tuple[RosterEntry, list[Shot]]])
         new["npg"] -= r.goals - sum(1 for s in pens if s.result == "Goal")
         new["npxg"] -= r.xg - sum(s.xg for s in pens)
     counted: dict[str, Any] = {k: max(0, v) for k, v in new.items()}
-    return dataclasses.replace(p, **counted)
+    return dataclasses.replace(p, **counted, repeated=len(surplus))
 
 
 # ------------------------------------------------------------------ a player's own page
@@ -148,5 +148,5 @@ def career_once(career: list[CareerSeason], appearances: list[Appearance], extra
     for c in career:
         mine = [a for a in extra if a.season == c.season and c.season in wrong and c.team in a.clubs]
         counted: dict[str, Any] = {k: max(0, getattr(c, k) - sum(getattr(a.row, k) for a in mine)) for k in fields}
-        out.append(dataclasses.replace(c, **counted) if mine else c)
+        out.append(dataclasses.replace(c, **counted, repeated=len(mine)) if mine else c)
     return out, wrong

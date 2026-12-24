@@ -117,7 +117,7 @@ export const HELP = {
     bad: "Low xG per shot with many shots means speculative shooting.",
   },
   "Season by season": {
-    what: "Every league season Understat has for him, with per-90 rates.",
+    what: "His league seasons, with per-90 rates.",
     good: "Steady or rising rates across seasons.",
     bad: "One outlier season can be luck, so check the minutes.",
   },
