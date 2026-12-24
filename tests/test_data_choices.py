@@ -1,0 +1,447 @@
+"""What a person chose on the Data page decides what is fetched, and the page says what is asked for, under way, next, and left alone."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from app.data import matchclock
+from app.data.understat import MAINTENANCE, _parse_json
+from app.events import ledger
+from app.events import matchlist as ML
+from app.jobs import JobManager
+from app.leagues import LEAGUES
+from app.sync.agenda import agenda
+from app.sync.autosync import EVENT_REST, LIST_AGE, AutoSync
+
+from .conftest import raw_league
+from .test_autosync import Proc, make, run
+from .test_fill import SEASON, listed
+
+DAY = 86400.0
+
+
+def down(code, season):
+    _parse_json("<!DOCTYPE html><html><title>Understat.com</title><body>We will come back soon</body></html>", f"/getLeagueData/{code}/{season}")
+
+
+class Running(Proc):
+    """A fetcher that goes on until the test ends it."""
+
+    async def wait(self):
+        while self.returncode is None:
+            await asyncio.sleep(0.001)
+        return self.returncode
+
+    def terminate(self):
+        self.returncode = 0
+
+
+def app(tmp_path, monkeypatch, *, proc=None, **prefs):
+    """A workbench whose clock stands still, whose fetchers are only noted down, and with the given choices."""
+    wb, provider = make(tmp_path)
+    spawned: list[tuple] = []
+
+    async def spawn(*cmd, **kw):
+        spawned.append(cmd)
+        return (proc or Proc)()
+
+    wb.auto._spawn = spawn
+    now = [1_800_000_000.0]
+    wb.auto._clock = wb.repo._clock = wb.auto.budget._clock = lambda: now[0]
+    monkeypatch.setattr(AutoSync, "events_capability", staticmethod(lambda: {"available": True, "reason": None, "browser": "/bin/true"}))
+    if prefs:
+        wb.auto.set_prefs(prefs)
+    return wb, provider, spawned, now
+
+
+def league_of(cmd) -> str:
+    return cmd[cmd.index("--league") + 1]
+
+
+def going(body):
+    async def go():
+        wbs = []
+        try:
+            await body(wbs)
+        finally:
+            for wb in wbs:
+                await wb.close()
+
+    run(go())
+
+
+# ------------------------------------------------------------------ what is fetched
+
+
+def test_only_the_leagues_a_person_keeps_are_read_from_understat(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, provider, _spawned, _now = app(tmp_path, monkeypatch, leagues=["EPL", "Serie_A"])
+        wbs.append(wb)
+        assert wb.auto.tracked() == [("EPL", 2026), ("Serie_A", 2026), ("EPL", 2025), ("Serie_A", 2025)]
+        await wb.auto.run_once()
+        assert {c[1] for c in provider.calls if c[0] == "league"} == {"EPL", "Serie_A"}
+
+    going(body)
+
+
+def test_every_league_is_kept_until_someone_chooses_and_none_is_a_choice_too(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, provider, spawned, _now = app(tmp_path, monkeypatch)
+        wbs.append(wb)
+        assert wb.auto.prefs()["leagues"] == list(LEAGUES)
+        assert wb.auto.set_prefs({"leagues": ["Atlantis"]})["leagues"] == list(LEAGUES)          # not a league: nothing was chosen
+        assert wb.auto.set_prefs({"leagues": []})["leagues"] == [] and wb.auto.tracked() == []
+        await wb.auto.run_once()
+        assert provider.calls == [] and spawned == []
+        assert wb.auto.next_wake()[0] > wb.auto._clock()
+        await wb.data.status()                                                                   # the page still answers
+
+    going(body)
+
+
+def test_whoscored_reads_nothing_for_a_league_it_is_off_for_even_with_understat_down(tmp_path, monkeypatch):
+    """With Understat down the updater read the fixtures and results of every league, chosen or not, and called that event data."""
+    async def body(wbs):
+        wb, provider, spawned, now = app(tmp_path, monkeypatch, events={"enabled": True, "leagues": ["EPL"], "seasons_back": 0})
+        wbs.append(wb)
+        provider.league = lambda code, season: down(code, season)
+        for _ in range(6):
+            await wb.auto.run_once()
+            await asyncio.gather(*wb.auto._reapers)
+            now[0] += LIST_AGE + EVENT_REST
+        assert spawned and {league_of(c) for c in spawned} == {"EPL"}
+
+    going(body)
+
+
+def test_a_league_on_results_only_gets_its_match_list_and_no_match(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, spawned, now = app(tmp_path, monkeypatch, events={"enabled": True, "leagues": [], "results": ["La_liga"], "seasons_back": 0})
+        wbs.append(wb)
+        await wb.auto.run_once()
+        await asyncio.gather(*wb.auto._reapers)
+        assert [league_of(c) for c in spawned] == ["La_liga"] and "--list-only" in spawned[0]
+        now[0] += LIST_AGE / 2
+        await wb.auto.run_once()
+        assert len(spawned) == 1                                                                 # twice a day, not at every look
+        now[0] += LIST_AGE
+        await wb.auto.run_once()
+        assert len(spawned) == 2 and "--list-only" in spawned[1]
+
+    going(body)
+
+
+def test_choosing_for_one_league_switches_on_that_league_and_no_other(tmp_path, monkeypatch):
+    """A new install has every league ticked and WhoScored off: switching one on must not start reading the other four."""
+    async def body(wbs):
+        wb, _provider, _spawned, _now = app(tmp_path, monkeypatch)
+        wbs.append(wb)
+        assert [wb.auto.event_choice(c) for c in LEAGUES] == ["off"] * 5
+        saved = wb.auto.set_prefs({"events": {"choice": {"EPL": "full"}}})["events"]
+        assert saved["enabled"] is True and saved["leagues"] == ["EPL"] and saved["results"] == []
+        saved = wb.auto.set_prefs({"events": {"choice": {"La_liga": "results", "Atlantis": "full", "Serie_A": "everything"}}})["events"]
+        assert saved["leagues"] == ["EPL"] and saved["results"] == ["La_liga"]
+        assert [wb.auto.event_choice(c) for c in ("EPL", "La_liga", "Serie_A")] == ["full", "results", "off"]
+        saved = wb.auto.set_prefs({"events": {"choice": {"EPL": "results"}}})["events"]
+        assert saved["leagues"] == [] and set(saved["results"]) == {"EPL", "La_liga"}            # one place per league
+        saved = wb.auto.set_prefs({"events": {"choice": {"EPL": "off", "La_liga": "off"}}})["events"]
+        assert saved["enabled"] is False and saved["leagues"] == [] == saved["results"]
+
+    going(body)
+
+
+def test_choices_saved_by_an_earlier_version_stay_as_they_were(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, _spawned, _now = app(tmp_path, monkeypatch)
+        wbs.append(wb)
+        wb.store.kv_set("autosync:prefs", {"enabled": True, "seasons_back": 1, "events": {"enabled": None, "leagues": ["EPL", "Serie_A"], "seasons_back": 0}, "running": {"enabled": True}})
+        prefs = wb.auto.prefs()
+        assert prefs["leagues"] == list(LEAGUES) and prefs["events"]["leagues"] == ["EPL", "Serie_A"] and prefs["events"]["results"] == []
+
+    going(body)
+
+
+# ------------------------------------------------------------------ what is said about it
+
+
+def cells(state, source):
+    return {r["league"]: r[source] for r in state["leagues"]}
+
+
+def test_the_agenda_says_for_every_league_what_was_asked_for_and_where_it_stands(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, _spawned, _now = app(tmp_path, monkeypatch, leagues=["EPL", "La_liga"], events={"enabled": True, "leagues": ["EPL"], "results": ["Serie_A"], "seasons_back": 0})
+        wbs.append(wb)
+        assert cells(agenda(wb.auto), "whoscored")["EPL"]["state"] == "due"
+        await wb.auto.run_once()
+        await asyncio.gather(*wb.auto._reapers)
+        a = agenda(wb.auto)
+        assert [r["league"] for r in a["leagues"]] == list(LEAGUES) and a["leagues"][0]["label"] == "2026/27"
+        us, ws, sofa = cells(a, "understat"), cells(a, "whoscored"), cells(a, "sofascore")
+        assert (us["EPL"]["choice"], us["EPL"]["state"]) == ("on", "ok") and us["EPL"]["at"]
+        assert us["EPL"]["why"] and "Premier League" not in us["EPL"]["why"]                      # it stands in the league's own row
+        assert (us["Serie_A"]["choice"], us["Serie_A"]["state"]) == ("off", "off") and "open" in us["Serie_A"]["text"]
+        assert ws["EPL"]["choice"] == "full" and ws["EPL"]["of"] >= 3
+        assert ws["EPL"]["state"] == "held" and ws["EPL"]["at"] and "last look" in ws["EPL"]["why"]          # the run gave nothing: said, with when it looks again
+        assert (ws["Serie_A"]["choice"], ws["Serie_A"]["state"]) == ("results", "due")
+        assert (ws["La_liga"]["choice"], ws["La_liga"]["state"]) == ("off", "off")
+        assert sofa["EPL"]["state"] == "off" and sofa["La_liga"]["state"] == "none"
+
+    going(body)
+
+
+def test_the_agenda_names_the_leagues_that_stand_still(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, provider, _spawned, now = app(tmp_path, monkeypatch, leagues=["EPL", "La_liga"], events={"enabled": True, "leagues": ["EPL"], "seasons_back": 0})
+        wbs.append(wb)
+        await wb.auto.run_once()
+        table = wb.store.meta("league", "La_liga:2026")[0]
+        assert agenda(wb.auto)["stuck"] is None
+        provider.league = lambda code, season: down(code, season)
+        now[0] += 3 * DAY
+        await wb.auto.run_once()
+        a = agenda(wb.auto)
+        cell = cells(a, "understat")["La_liga"]
+        assert cell["state"] == "waiting" and cell["why"] == MAINTENANCE and cell["at"] > now[0]
+        assert a["stuck"] == {"leagues": ["La_liga"], "since": table}                            # the Premier League has WhoScored
+        wb.auto.set_prefs({"events": {"choice": {"La_liga": "results"}}})
+        assert agenda(wb.auto)["stuck"] is None
+
+    going(body)
+
+
+def test_a_run_is_named_after_what_it_reads(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, _spawned, _now = app(tmp_path, monkeypatch, proc=Running, events={"enabled": True, "leagues": [], "results": ["La_liga"], "seasons_back": 0})
+        wbs.append(wb)
+        await wb.auto.run_once()
+        doing = wb.auto.doing()
+        assert [d["source"] for d in doing] == ["whoscored"] and "fixtures and results of La Liga 2026/27" in doing[0]["text"]
+        assert (doing[0]["league"], doing[0]["season"]) == ("La_liga", 2026)                     # a page can tell its own league from another one
+        assert doing[0]["what"] == "fixtures and results of La Liga 2026/27"                      # under WhoScored's own heading its name is not said again
+        assert "event" not in doing[0]["text"] and wb.auto.brief()["doing"] == doing[0]["short"] == "La Liga results"
+        assert cells(agenda(wb.auto), "whoscored")["La_liga"]["state"] == "reading"
+
+    going(body)
+
+
+def test_the_log_says_what_was_got_and_keeps_quiet_when_nothing_was(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, _spawned, now = app(tmp_path, monkeypatch, leagues=["EPL"], seasons_back=0, events={"enabled": True, "leagues": [], "results": ["La_liga"], "seasons_back": 0})
+        wbs.append(wb)
+        await wb.auto.run_once()
+        wb.events.put_list("La_liga", SEASON, listed(raw_league(), done=7), fetched_at=now[0])      # the run stored it
+        await asyncio.gather(*wb.auto._reapers)
+        said = [e["msg"] for e in wb.auto._log]
+        assert any("Premier League" in m and "table" in m for m in said) and any("La Liga 2026/27" in m and "7 results" in m for m in said)
+        got = agenda(wb.auto)["got"]
+        assert got["whoscored"]["at"] == now[0] and "La Liga" in got["whoscored"]["text"] and "Premier League" in got["understat"]["text"]
+        assert got["understat"]["what"] == "league table of Premier League 2026/27"
+        assert got["whoscored"]["what"] == "fixtures and results of La Liga 2026/27: 7 results"
+        n = len(wb.auto._log)
+        now[0] += 60
+        await wb.auto.run_once()
+        assert len(wb.auto._log) == n                                                            # it looked, found nothing due, and has nothing to say
+
+    going(body)
+
+
+def test_what_last_arrived_is_known_for_data_stored_before_it_was_noted(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, _spawned, now = app(tmp_path, monkeypatch)
+        wbs.append(wb)
+        assert agenda(wb.auto)["got"] == {}
+        await wb.repo.league("La_liga", 2026)                                                    # someone opened its page
+        got = agenda(wb.auto)["got"]
+        assert got["understat"]["at"] == now[0] and "La Liga" in got["understat"]["text"] and "whoscored" not in got
+        assert got["understat"]["what"] == "league table of La Liga 2026/27"
+
+    going(body)
+
+
+def test_a_source_that_did_not_answer_is_next_asked_again_not_called_a_problem_of_one_league(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, provider, _spawned, now = app(tmp_path, monkeypatch, leagues=["EPL", "La_liga"], seasons_back=0)
+        wbs.append(wb)
+        await wb.auto.run_once()
+        provider.league = lambda code, season: down(code, season)
+        now[0] += 3 * DAY
+        await wb.auto.run_once()
+        step = agenda(wb.auto)["next"]["understat"]
+        assert step["at"] > now[0] and step["why"] == "asked again"
+
+    going(body)
+
+
+def test_the_log_outlives_a_restart(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, *_ = app(tmp_path, monkeypatch, leagues=["EPL"], seasons_back=0)
+        await wb.auto.run_once()
+        kept = [e["msg"] for e in wb.auto._log]
+        await wb.close()
+        again, *_ = app(tmp_path, monkeypatch)
+        wbs.append(again)
+        assert kept and [e["msg"] for e in again.auto._log] == kept
+
+    going(body)
+
+
+# ------------------------------------------------------------------ what "Update now" will and will not do
+
+
+def test_update_now_says_what_it_will_read_and_what_it_leaves_alone(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, provider, _spawned, now = app(tmp_path, monkeypatch, leagues=["EPL", "La_liga"], seasons_back=0,
+                                          events={"enabled": True, "leagues": ["EPL"], "results": ["Serie_A"], "seasons_back": 0}, running={"enabled": True})
+        wbs.append(wb)
+        u = agenda(wb.auto)["update"]
+        will = " | ".join(u["will"])
+        assert u["possible"] and "Understat" in will and "Premier League" in will and "La Liga" in will
+        assert "WhoScored" in will and "Serie A" in will and "Sofascore" in will and u["seconds"] > 0
+        assert u["brief"][0] == "2 league tables from Understat" and any("WhoScored" in b for b in u["brief"]) and u["brief"][-1] == "running data of up to 5 matches"
+        await wb.auto.run_once()
+        provider.league = lambda code, season: down(code, season)
+        now[0] += 3 * DAY
+        await wb.auto.run_once()
+        u = agenda(wb.auto)["update"]
+        assert any("Understat once more" in w for w in u["will"]) and u["brief"][0] == "Understat, asked again"
+        assert any("Bundesliga" in w and "off" in w for w in u["wont"])
+
+    going(body)
+
+
+def test_matches_being_read_are_not_listed_as_left_alone(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, spawned, _now = app(tmp_path, monkeypatch, proc=Running, events={"enabled": True, "leagues": ["EPL"], "seasons_back": 0})
+        wbs.append(wb)
+        await wb.auto.run_once()
+        assert league_of(spawned[0]) == "EPL"
+        u = agenda(wb.auto)["update"]
+        assert any("under way" in w for w in u["will"])
+        assert not any(w.startswith("WhoScored: ") for w in u["wont"]) and not any("Premier League" in w and "WhoScored" in w for w in u["will"])
+
+    going(body)
+
+
+def test_a_league_that_waits_for_another_says_what_it_waits_for(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, spawned, _now = app(tmp_path, monkeypatch, proc=Running, events={"enabled": True, "leagues": ["EPL", "Serie_A"], "seasons_back": 1})
+        wbs.append(wb)
+        await wb.auto.run_once()
+        assert league_of(spawned[0]) == "EPL"
+        cell = cells(agenda(wb.auto), "whoscored")["Serie_A"]
+        assert cell["state"] == "due" and cell["at"] is None                             # it starts when the other ends, not at a time of day
+        assert cell["why"] == "the missing matches" and cell["after"] == "Premier League 2026/27"
+        assert agenda(wb.auto)["next"]["whoscored"] == {"at": None, "why": "the missing matches of Serie A 2026/27"}     # what follows the run under way
+
+    going(body)
+
+
+def test_matches_missing_from_an_earlier_season_are_named_so(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, _spawned, _now = app(tmp_path, monkeypatch, events={"enabled": True, "leagues": ["EPL"], "seasons_back": 1})
+        wbs.append(wb)
+        await wb.repo.league("EPL", 2026)
+        monkeypatch.setattr(wb.auto, "_backfill", lambda: [("EPL", 2025, 4, 0.0)])          # this season is complete, the last one is not
+        a = agenda(wb.auto)
+        assert cells(a, "whoscored")["EPL"]["why"] == "the missing matches of 2025/26"
+        monkeypatch.setattr(wb.auto, "_backfill", lambda: [("EPL", 2026, 4, 0.0), ("EPL", 2025, 4, 0.0), ("Serie_A", 2025, 4, 0.0)])
+        lines = [w for w in agenda(wb.auto)["update"]["will"] if "missing" in w]
+        assert len(lines) == 1 and "one league season after the other" in lines[0] and "Serie A 2025/26" in lines[0]
+
+    going(body)
+
+
+def test_update_now_does_not_promise_what_is_paused_or_used_up(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, _spawned, _now = app(tmp_path, monkeypatch, leagues=[], events={"enabled": True, "leagues": ["EPL"], "seasons_back": 0})
+        wbs.append(wb)
+        assert any("WhoScored" in w for w in agenda(wb.auto)["update"]["will"])
+        wb.auto.pause_events(True)
+        a = agenda(wb.auto)
+        assert not any("WhoScored" in w for w in a["update"]["will"]) and any("paused" in w for w in a["update"]["wont"])
+        assert cells(a, "whoscored")["EPL"]["state"] == "paused"
+        wb.auto.pause_events(False)
+        wb.auto.set_prefs({"enabled": False})
+        a = agenda(wb.auto)
+        assert a["update"]["possible"] is False and a["update"]["will"] == a["update"]["brief"] == []
+        assert ledger.control(wb.store)["paused"] is False
+
+    going(body)
+
+
+# ------------------------------------------------------------------ "Fetch now" tells the truth
+
+
+def test_a_fetch_the_source_did_not_answer_is_not_called_fetched(tmp_path, monkeypatch):
+    """Pressed while Understat was down, it said "fetched (59 matches played)" and "finished": the stored October table had been served."""
+    async def body(wbs):
+        wb, provider, _spawned, now = app(tmp_path, monkeypatch, leagues=["EPL"], seasons_back=0)
+        wbs.append(wb)
+        await wb.auto.run_once()
+        provider.league = lambda code, season: down(code, season)
+        now[0] += 3 * DAY
+        jobs = JobManager(wb.repo)
+        job = jobs.start_sync(["EPL"], [2026])
+        await jobs._tasks[job.id]
+        assert job.failed == 1 and job.done == 0 and job.state == "failed"
+        line = job.log[-1]
+        assert "Premier League 2026/27" in line and "kept" in line and "maintenance" in line and "fetched" not in line
+        assert "Premier League 2026/27" in job.label
+
+    going(body)
+
+
+@pytest.mark.parametrize(("leagues", "seasons", "label"), [
+    (["EPL"], [2026], "Premier League 2026/27"),
+    (["EPL", "Serie_A"], [2026], "Premier League and Serie A 2026/27"),
+    (["EPL"], [2026, 2025], "Premier League 2026/27 and 2025/26"),
+])
+def test_a_fetch_is_named_by_its_leagues_and_seasons(tmp_path, monkeypatch, leagues, seasons, label):
+    async def body(wbs):
+        wb, *_ = app(tmp_path, monkeypatch)
+        wbs.append(wb)
+        jobs = JobManager(wb.repo)
+        job = jobs.start_sync(leagues, seasons)
+        assert job.label == label
+        await jobs._tasks[job.id]
+        assert job.state == "finished" and job.failed == 0 and all("fetched" in line for line in job.log)
+
+    going(body)
+
+
+def test_a_season_with_no_data_says_which_league_and_whether_whoscored_reads_it(tmp_path, monkeypatch):
+    """The page that offers WhoScored has to know the league: "reading it" was shown for a league nobody had chosen."""
+    async def body(wbs):
+        from app.errors import AppError
+
+        wb, provider, _spawned, _now = app(tmp_path, monkeypatch)
+        wbs.append(wb)
+        provider.league = lambda code, season: down(code, season)
+        with pytest.raises(AppError) as err:
+            await wb.seasons.load("La_liga", 2026)
+        assert err.value.extra["no_season"] and err.value.extra["league"] == "La_liga" and err.value.extra["league_name"] == "La Liga"
+        assert ML.stamp(wb.store, "La_liga", 2026) == 0
+
+    going(body)
+
+
+# ------------------------------------------------------------------ what is stored, against what has been played
+
+
+def test_a_league_that_stands_still_does_not_look_complete(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, _spawned, now = app(tmp_path, monkeypatch, leagues=["La_liga"], seasons_back=0)
+        wbs.append(wb)
+        await wb.auto.run_once()
+        kicked = sorted(matchclock.kickoff(f) for f in wb.fill.cached("La_liga", 2026).fixtures if f.played)
+        now[0] = kicked[1] + DAY / 4                                                             # every match that is over by the calendar has its result
+        row = next(r for r in wb.data.coverage_matrix() if r["league"] == "La_liga")
+        assert row["over"] == row["finished"] == len(kicked)
+        now[0] += 60 * DAY                                                                       # two months of matches that nobody gave us the results of
+        row = next(r for r in wb.data.coverage_matrix() if r["league"] == "La_liga")
+        assert row["finished"] == len(kicked) and row["over"] > row["finished"]
+
+    going(body)

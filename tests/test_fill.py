@@ -413,8 +413,11 @@ def test_the_updater_starts_from_nothing_when_understat_is_down(tmp_path, monkey
         assert len(spawned) == 2 and "--list-only" not in spawned[1]
         await asyncio.gather(*wb.auto._reapers)
         now[0] += EVENT_REST + 1
-        await wb.auto.run_once()                                                         # nothing more there for now: the other leagues' results, whose tables Understat does not give
-        assert len(spawned) == 3 and "--list-only" in spawned[2] and spawned[2][spawned[2].index("--league") + 1] != "EPL"
+        await wb.auto.run_once()                                                         # nothing more there for now, and WhoScored is off for the other leagues
+        assert len(spawned) == 2
+        wb.auto.set_prefs({"events": {"choice": {"La_liga": "results"}}})                  # their results, whose tables Understat does not give, come when they are asked for
+        await wb.auto.run_once()
+        assert len(spawned) == 3 and "--list-only" in spawned[2] and spawned[2][spawned[2].index("--league") + 1] == "La_liga"
         assert LIST_AGE < 86400
 
     going(tmp_path, Down(), body)

@@ -15,6 +15,8 @@ from datetime import date, timedelta
 from collections.abc import Callable
 from typing import Any
 
+SOURCE_NAMES = {"understat": "Understat", "whoscored": "WhoScored", "sofascore": "Sofascore"}    # as a person reads them
+
 PREFIX = "budget:"
 # Understat match pages, WhoScored matches caught up on (about 15 s of browsing each), and WhoScored matches read at half time or full
 # time on the day they are played.

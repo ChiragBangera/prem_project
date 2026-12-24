@@ -23,7 +23,8 @@ class Seasons(Part):
         except AppError as exc:
             standin = await asyncio.to_thread(self.wb.fill.standin, league, season)
             if standin is None:
-                exc.extra["no_season"] = True      # nothing of this season from either source: the browser offers to read it from WhoScored
+                # nothing of this season from either source: the browser offers to read this league from WhoScored
+                exc.extra.update(no_season=True, league=league, league_name=LEAGUES[league].name if league in LEAGUES else league, season=season)
                 raise
             listed = self.wb.events.match_list(league, season) or {}
             return Fetched(standin, Meta("whoscored", listed.get("at"), stale=False, error=exc.message, complete=all(r["done"] for r in listed.get("rows", [])) if listed else False))

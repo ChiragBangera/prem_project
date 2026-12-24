@@ -358,8 +358,9 @@ def test_preferences_are_validated_persisted_and_shown(tmp_path):
         try:
             assert wb.auto.prefs()["enabled"] is True and wb.auto.prefs()["events"]["enabled"] is None
             saved = wb.auto.set_prefs({"seasons_back": 99, "events": {"enabled": True, "leagues": ["EPL", "Atlantis"], "seasons_back": -3}})
-            assert saved["seasons_back"] == 4 and saved["events"] == {"enabled": True, "leagues": ["EPL"], "seasons_back": 0}      # clamped; unknown leagues dropped
-            assert wb.auto.set_prefs({"events": {"leagues": ["Atlantis"]}})["events"]["leagues"] == ["EPL", "La_liga", "Bundesliga", "Serie_A", "Ligue_1"]   # never an empty scope
+            assert saved["seasons_back"] == 4 and saved["events"] == {"enabled": True, "leagues": ["EPL"], "results": [], "seasons_back": 0}      # clamped; unknown leagues dropped
+            assert wb.auto.set_prefs({"events": {"leagues": ["Atlantis"]}})["events"]["leagues"] == ["EPL"]              # no league in it: it changes nothing (it used to mean all five)
+            assert wb.auto.set_prefs({"events": {"leagues": []}})["events"]["leagues"] == []                             # none is what was asked for
             assert wb.store.kv_get("autosync:prefs")["seasons_back"] == 4
             state = wb.auto.state()
             assert state["prefs"]["seasons_back"] == 4 and state["events"]["capability"]["available"] in (True, False) and len(state["tracked"]) == 5 * 5
@@ -526,7 +527,7 @@ def test_a_new_install_fills_up_to_todays_limit_then_sleeps_until_midnight(tmp_p
             assert wb.auto.budget.used("understat") == 2 and first["backlog"] > 0          # match pages: only today's share
             second = await wb.auto.run_once()                                            # the backlog look 90 seconds later
             assert second["backlog"] == 0 and len([c for c in provider.calls if c[0] == "match"]) == 2
-            options = [(next_midnight(now[0]), "today's match-page limit is used up"),   # the limit's reset,
+            options = [(next_midnight(now[0]), "the daily limit you set is used up until then"),   # the limit's reset,
                        (now[0] + 12 * 3600, "Premier League: the twice-daily check for moved fixtures")]   # or the tables' twice-daily look
             assert wb.auto.next_wake() == min(options, key=lambda o: o[0])               # no retrying all day: whichever comes first
             now[0] = next_midnight(now[0]) + 1                                            # a new day: it carries on
@@ -639,7 +640,7 @@ def test_a_season_with_more_to_fetch_is_carried_on_with_at_once_and_one_that_gav
             home, away = [player(1)], [player(2, team_side="away")]
             wb.events.ingest("EPL", 2026, 1, match([ev("Pass", 1, minute=i) for i in range(1, 60)] + [ev("Pass", 2, team=AWAY, minute=5), end(95)], home_players=home, away_players=away))
             now[0] += EVENT_REST + 1
-            assert (now[0], "catching up on event data") in wb.auto._events_wake(now[0])
+            assert (now[0], "the missing matches") in wb.auto._events_wake(now[0])
             await wb.auto.run_once()
             assert len(runs()) == 2                                                     # the last run stored a match: straight on with the rest
             await asyncio.gather(*wb.auto._reapers)
