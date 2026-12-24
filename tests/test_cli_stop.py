@@ -119,12 +119,14 @@ def test_ctrl_c_stops_the_server_even_when_a_long_job_is_still_running_in_it(tmp
 
 @posix
 def test_a_server_that_cannot_start_ends_with_an_error_instead_of_waiting(tmp_path):
+    """The port was free when it was looked at, and taken a moment later."""
+    late = "import app.ports\napp.ports.choose = lambda host, port, data: (port, False)\n" + DRIVER
     taken = socket.socket()
     taken.bind(("127.0.0.1", 0))
     taken.listen()
     try:
         port = taken.getsockname()[1]
-        done = subprocess.run([sys.executable, "-c", DRIVER, str(port), str(tmp_path), "30", "idle"], capture_output=True, text=True, timeout=40, check=False)
+        done = subprocess.run([sys.executable, "-c", late, str(port), str(tmp_path), "30", "idle"], capture_output=True, text=True, timeout=40, check=False)
     finally:
         taken.close()
-    assert done.returncode != 0
+    assert done.returncode == 3 and "could not start on port" in done.stderr

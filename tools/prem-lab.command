@@ -6,7 +6,7 @@
 #
 # The app runs in this window: close the window, or press Ctrl+C, to stop it. If Prem Lab is already running somewhere else (another window,
 # or in the background) this just opens it, and offers to stop it: Ctrl+C only reaches what runs in the window you press it in.
-# PREM_PORT=8011 changes the port (default 8010). Everything else (PREM_DEMO=1, PREM_DATA_DIR ...) works as for `prem serve`.
+# When another program has the port, the app moves to the next free one by itself. PREM_PORT=8011 changes the port it starts from (default 8010). Everything else (PREM_DEMO=1, PREM_DATA_DIR ...) works as for `prem serve`.
 
 PORT="${PREM_PORT:-8010}"
 URL="http://127.0.0.1:${PORT}/"
@@ -60,13 +60,6 @@ if curl -sf --max-time 2 "$HEALTH" 2>/dev/null | grep -q '"status":"ok"'; then
     echo "To stop it: kill -INT ${running:-<its process>}"
   fi
   exit 0
-fi
-
-if [[ -n "$(listener)" ]]; then
-  echo "Port $PORT is in use by another program, so Prem Lab cannot start on it."
-  echo "Close that program, or start Prem Lab on another port, e.g. PREM_PORT=8011."
-  pause
-  exit 1
 fi
 
 if [[ ! -f "$PROJECT/pyproject.toml" ]]; then
@@ -163,19 +156,17 @@ else
 fi
 
 echo "Starting Prem Lab from $PROJECT"
-echo "It opens at $URL when it is ready. Close this window or press Ctrl+C to stop it."
+echo "It opens in your browser when it is ready. Close this window or press Ctrl+C to stop it."
 echo
 
-# open the browser once the server answers (it takes a few seconds the first time)
-( for _ in {1..90}; do curl -sf --max-time 1 "$HEALTH" >/dev/null 2>&1 && { open "$URL"; break; }; sleep 1; done ) &
-OPENER=$!
-trap 'kill "$OPENER" 2>/dev/null' EXIT
+# the app picks the port (the next free one when $PORT is taken) and opens the browser on it once it answers
 trap ':' INT                                  # Ctrl+C is for the server: this script waits for it to stop, then says so
 
-"${PREM[@]}" serve --port "$PORT" --no-open
+"${PREM[@]}" serve --port "$PORT"
 code=$?
 
 echo
+if (( code == 10 )); then echo "It was not started from this window: to stop it, use the window it runs in."; exit 0; fi   # it opened the copy that runs already
 if (( code == 0 || code == 130 )); then echo "Prem Lab stopped."; else echo "Prem Lab stopped unexpectedly (exit code $code): the lines above say why."; fi
 pause
 exit "$code"

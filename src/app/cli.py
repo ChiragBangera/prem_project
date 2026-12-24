@@ -19,7 +19,7 @@ import time
 import webbrowser
 from collections.abc import Callable
 
-from app import __version__
+from app import __version__, ports
 from app.config import Settings
 from app.errors import AppError
 from app.leagues import LEAGUES, current_season
@@ -116,27 +116,38 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     _apply_env(args)
     settings = Settings.from_env()
-    url = f"http://{args.host}:{args.port}/"
+    port, running = ports.choose(args.host, args.port, settings.data_id)
+    if port is None:
+        print(f"\n  Prem Lab could not start: ports {args.port} to {args.port + ports.IN_REACH - 1} are all in use.\n"
+              f"  Choose another one:  prem serve --port {args.port + 100}\n", file=sys.stderr)
+        return 3
+    url = f"http://{ports.reachable(args.host) if running else args.host}:{port}/"
+    if running:
+        print(f"\n  Prem Lab is already running at {url}\n")
+        if not args.no_open:
+            webbrowser.open(url)
+        return ports.ALREADY_RUNNING
+    if port != args.port:
+        print(f"\n  Port {args.port} is used by another program, so Prem Lab runs on {port} this time.")
     mode = "DEMO data (synthetic)" if settings.demo else "offline cache" if settings.offline else "Understat (cached locally)"
     log_file = configure_logging(settings.data_dir)
     print(f"\n  Prem Lab {__version__}\n  {url}\n  data: {mode}\n  cache: {settings.db_path}\n  log: {log_file or 'not written'}\n  Ctrl+C to stop\n")
     if not args.no_open:
-        threading.Thread(target=_open_when_up, args=(url, args.host, args.port), daemon=True).start()
-    options = {"host": args.host, "port": args.port, "log_level": "warning", "timeout_graceful_shutdown": 5}   # 5 s for requests under way when it is stopped
+        threading.Thread(target=_open_when_up, args=(url, args.host, port), daemon=True).start()
+    options = {"host": args.host, "port": port, "log_level": "warning", "timeout_graceful_shutdown": 5}   # 5 s for requests under way when it is stopped
     if args.reload:                                                  # a development aid, run by uvicorn's own supervisor
         uvicorn.run("app.api:app", reload=True, **options)
         return 0
     server = _stoppable_server(uvicorn.Config("app.api:app", **options))
     try:
         server.run()
-    except SystemExit:                                               # uvicorn exits with 3 when it cannot start; the usual reason is a taken port
+    except SystemExit:                                               # uvicorn exits with 3 when it cannot start: the port was taken since it was looked at
         if server.started:
             raise
     except KeyboardInterrupt:                                        # a second Ctrl+C while it is stopping
         pass
     if not server.started:
-        print(f"\n  Prem Lab could not start: port {args.port} is probably in use by another program (perhaps Prem Lab itself, already running).\n"
-              f"  Open {url} to see, or choose another port:  prem serve --port {args.port + 1}\n", file=sys.stderr)
+        print(f"\n  Prem Lab could not start on port {port}: another program has probably just taken it. Start it again to use the next one.\n", file=sys.stderr)
         return 3
     return 0
 
@@ -450,7 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="run the web app")
     common(serve)
     serve.add_argument("--host", default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--port", type=int, default=8000, help="the port to run on (default 8000); the next free one when another program has it")
     serve.add_argument("--no-open", action="store_true", help="do not open a browser")
     serve.add_argument("--reload", action="store_true")
     serve.set_defaults(func=cmd_serve)

@@ -205,8 +205,8 @@ def create_app(settings: Settings | None = None, *, provider=None, today: date |
     # ------------------------------------------------------------------ routes
 
     @app.get("/api/health")
-    async def health():
-        return ok({"status": "ok", "version": __version__})
+    async def health(request: Request):
+        return ok({"status": "ok", "version": __version__, "data": wb(request).settings.data_id})
 
     @app.get("/api/meta")
     async def meta(request: Request):

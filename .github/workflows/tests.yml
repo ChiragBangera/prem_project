@@ -102,6 +102,38 @@ jobs:
             taskkill /PID $launcher.Id /T /F 2>&1 | Out-Null
           }
           $global:LASTEXITCODE = 0   # taskkill may find a process of the tree already gone; that is not a failure of the check
+      - name: The launcher moves on from a port another program has, and finds the app there again
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PREM_DATA_DIR = Join-Path $env:RUNNER_TEMP "prem-port"
+          $env:PREM_NO_OPEN = "1"
+          $env:PREM_PORT = "8790"
+          $env:PREM_NO_UPDATE = "1"
+          $page = Join-Path $env:RUNNER_TEMP "other\api"   # a program that answers /api/health too, but is not Prem Lab
+          New-Item -ItemType Directory -Force $page | Out-Null
+          Set-Content (Join-Path $page "health") "<html>another program</html>"
+          $other = Start-Process python -ArgumentList "-m", "http.server", "8790", "--bind", "127.0.0.1", "--directory", (Join-Path $env:RUNNER_TEMP "other") -PassThru
+          foreach ($i in 1..30) { try { Invoke-WebRequest "http://127.0.0.1:8790/api/health" -UseBasicParsing | Out-Null; break } catch { Start-Sleep -Seconds 1 } }
+          $out = Join-Path $env:RUNNER_TEMP "port.out"
+          $err = Join-Path $env:RUNNER_TEMP "port.err"
+          $launcher = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "tools\prem-lab.bat", "--demo" -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          try {
+            $up = $false
+            foreach ($i in 1..90) {
+              try { if ((Invoke-RestMethod "http://127.0.0.1:8791/api/health").status -eq "ok") { $up = $true; break } } catch { }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $up) { Get-Content $out, $err -ErrorAction SilentlyContinue; throw "the app did not move to the next port" }
+            $again = cmd.exe /c "tools\prem-lab.bat --demo" 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0 -or $again -notmatch "already running at http://127.0.0.1:8791/") { throw "a second launch should open the copy on the next port, but said: $again" }
+            Write-Host "the launcher moved to the next port, and a second launch found it there"
+          }
+          finally {
+            taskkill /PID $launcher.Id /T /F 2>&1 | Out-Null
+            taskkill /PID $other.Id /T /F 2>&1 | Out-Null
+          }
+          $global:LASTEXITCODE = 0   # as above
       - name: The Desktop shortcut points at the launcher and Windows can read its icon
         shell: pwsh
         run: |
