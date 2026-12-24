@@ -154,6 +154,16 @@ def _is_list_file(path: Path) -> bool:
     return isinstance(doc, dict) and ("mask" if path.suffix == ".html" else "tournaments") in doc
 
 
+def _page_said(reader) -> str:
+    """What the page the browser is on says, in a few words: a refusal, a blocked network and a lost connection each say so themselves."""
+    try:
+        driver = reader._driver
+        words = " ".join(f"{driver.title}: {driver.execute_script('return document.body ? document.body.innerText : String()')}".split())
+    except Exception:  # noqa: BLE001 - only an explanation: a browser that is gone must not hide the error being explained
+        return ""
+    return words.strip(" :")[:80]
+
+
 def drop_bad_lists(reader, league: str, season: int) -> int:
     """Delete this league season's cached match-list files that are not a match list. Returns how many.
 
@@ -224,8 +234,9 @@ def read_list(reader, league: str, season: int, *, cached: bool, log: Callable[[
             return _records(reader.read_schedule(force_cache=True))
         except (ValueError, TypeError, KeyError) as second:
             drop_bad_lists(reader, league, season)
-            raise ListUnreadable("WhoScored's match list could not be read: twice the browser got a page that is not the list "
-                                 "(the network dropped, or the site is refusing requests). Nothing was changed; it is tried again later.") from second
+            said = _page_said(reader)
+            raise ListUnreadable("WhoScored's match list could not be read. " + (f'The browser got "{said}" instead' if said else "Twice the browser got another page")
+                                 + " (the network dropped, or the site is refusing requests). Nothing was changed; it is tried again later.") from second
 
 
 def _known(v) -> bool:

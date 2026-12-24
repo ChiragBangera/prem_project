@@ -152,7 +152,7 @@ class Reader:
         self.requests += 1
         status, body = int(res.get("status") or 0), res.get("body") or ""
         if status != 200:
-            raise SofaUnavailable(f"Sofascore answered {status or 'nothing'} for {path}" + (f": {body[:80]}" if status == 0 else ""), status=status)
+            raise SofaUnavailable(f"Sofascore answered {status or 'nothing'} for {path}" + (f": {' '.join(body.split())[:80]}" if body.strip() else ""), status=status)
         try:
             return json.loads(body)
         except ValueError as exc:

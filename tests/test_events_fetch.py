@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import math
 
+from types import SimpleNamespace
+
 import pytest
 
 from app.data.store import Store
@@ -210,6 +212,15 @@ def test_a_match_list_that_stays_unreadable_says_so_and_leaves_no_bad_file(event
     with pytest.raises(FetchUnavailable, match="could not be read"):
         run(events, reader, tmp_path)
     assert not reader.month.exists() and "could not be read" in events.status("EPL", 2025)["last_error"]
+
+
+@pytest.mark.parametrize("title, text, said", [("Access denied", "You do not have\n access to this page", '"Access denied: You do not have access to this page"'), ("", "", None)])
+def test_an_unreadable_list_says_what_the_site_sent_instead(events, tmp_path, title, text, said):
+    reader = ListReader(games(2), tmp_path, error_pages=5)
+    reader._driver = SimpleNamespace(title=title, execute_script=lambda _js: text)
+    with pytest.raises(FetchUnavailable) as err:
+        run(events, reader, tmp_path)
+    assert (said in str(err.value)[:150]) if said else ('""' not in str(err.value))          # the Data page shows the first 150 characters
 
 
 def test_helpers():
