@@ -58,6 +58,8 @@ class DataPage(Part):
                          "fetched_at": None if meta is None else meta[0], "played": None, "pages": None, "events": len(self.events.match_ids(code, season)), "squads": None}
             whole = wb.fill.cached(code, season)
             row["finished"] = None if whole is None else whole.n_played + len(wb.fill.results(whole))    # by either source
+            # what has been played by the fixture list: a league that no source answers for stands still in "finished", and must not look complete
+            row["over"] = row["finished"] if whole is None or self.settings.demo else max(row["finished"], wb.auto._finished(whole))
             ls = self.repo.cached_league(code, season) if meta is not None else None
             if ls is not None:
                 row["played"] = ls.n_played

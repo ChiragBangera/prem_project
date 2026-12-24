@@ -118,6 +118,7 @@ class SyncRequest(BaseModel):
 
 class AutoPrefs(BaseModel):
     enabled: bool | None = None
+    leagues: list[str] | None = None
     seasons_back: int | None = Field(None, ge=0, le=4)
     events: dict | None = None
     running: dict | None = None

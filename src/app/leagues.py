@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 
@@ -68,6 +69,28 @@ def current_season(today: date | None = None) -> int:
 
 def season_label(season: int) -> str:
     return f"{season}/{str(season + 1)[-2:]}"
+
+
+def listed(words: list[str]) -> str:
+    """"A", "A and B", "A, B and C"."""
+    return " and ".join([", ".join(words[:-1]), words[-1]]) if len(words) > 1 else "".join(words)
+
+
+def league_names(codes: Iterable[str]) -> str:
+    """"La Liga, Bundesliga and Ligue 1"; "all five leagues" when it is every one of them."""
+    chosen = set(codes)
+    return "all five leagues" if chosen >= set(LEAGUES) else listed([lg.name for code, lg in LEAGUES.items() if code in chosen])
+
+
+def named(targets: Iterable[tuple[str, int]]) -> str:
+    """League seasons in words: "Premier League and Serie A 2026/27", "Premier League 2026/27 and 2025/26"."""
+    by_season: dict[int, list[str]] = {}
+    for code, season in targets:
+        by_season.setdefault(season, []).append(code)
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for season in sorted(by_season, reverse=True):
+        groups.setdefault(tuple(sorted(set(by_season[season]))), []).append(season_label(season))
+    return "; ".join(f"{league_names(codes)}{',' if len(codes) > 1 and len(labels) > 1 else ''} {listed(labels)}" for codes, labels in groups.items())
 
 
 def season_of_date(day: str) -> int:

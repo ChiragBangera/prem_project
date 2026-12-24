@@ -44,8 +44,8 @@ from app.events import ledger
 from app.events import matchlist as ML
 from app.events import raw as R
 from app.events.fetch import find_browser
-from app.sync.budget import CEILINGS, SETTABLE, Budget, chosen_limits
-from app.leagues import LEAGUES, current_season, season_label
+from app.sync.budget import CEILINGS, SETTABLE, SOURCE_NAMES, Budget, chosen_limits
+from app.leagues import LEAGUES, current_season, named, season_label
 from app.running.store import WEEKLY_LIMIT as RUNNING_WEEKLY
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -71,7 +71,7 @@ EVENT_RETRY_KEY = "autosync:events:retry"   # matches a person asked to have rea
 STOP_GRACE = 60.0              # seconds a run that was asked to stop gets to reach the end of its match, before it is ended
 EVENT_RECHECK = 3 * 3600.0     # a season whose last run stored nothing new is not run again sooner than this
 LIST_AGE = 12 * 3600.0         # WhoScored's match list (fixtures, results) is read again at least this often while the app is open
-LISTS_ONLY_AFTER = 36 * 3600.0 # a league whose Understat table is older than this gets its results from WhoScored's list, event data or not
+TABLE_STALE = 36 * 3600.0      # a league whose Understat table is older than this while Understat does not answer stands still: the Data page says so
 STOP_WAIT = 5.0                # seconds the event fetcher gets to stop cleanly when the app stops, before it is killed
 COPY_KEEP = 600.0              # a downloaded page younger than this may still be on its way into the store: it is not cleared yet
 LIVE_KEEP = 2 * 86400.0        # a provisional (half-time) page with no full-time read after this long is deleted
@@ -83,6 +83,7 @@ TOO_NEW_FOR_PIP = sys.version_info >= (3, 15)   # soccerdata declares Python bel
 RUNNING_BATCH = 5              # matches of running data read per run (Sofascore agreed to about 20 a week: small runs, spread out)
 RUNNING_REST = 8 * 3600.0      # after a run that read something, the next is not sooner than this
 RUNNING_IDLE = 24 * 3600.0     # after a run that found nothing new, the next is not sooner than this
+GOT_KEY = "autosync:got"         # {"understat"|"whoscored"|"sofascore": {"at", "text", "what"}}: what last arrived from each source
 RUNNING_LAST = "autosync:running:last"   # {"at": when the last run ended, "read": whether it read any match}
 RUNNING_BACKOFF, RUNNING_BACKOFF_MAX = 6 * 3600.0, 48 * 3600.0   # after a refusal: never hammer a site that said no
 
@@ -149,13 +150,25 @@ def pretty(code: str, season: int) -> str:
     return f"{league.name if league else code} {season_label(season)}"
 
 
+EVENT_CHOICES = ("full", "results", "off")   # what WhoScored is read for, per league: every match, its fixtures and results only, or nothing
+
 DEFAULT_PREFS: dict[str, Any] = {
     "enabled": True,
+    "leagues": list(LEAGUES),                  # leagues whose Understat tables, match pages and squad lists are kept current
     "seasons_back": 1,                         # previous seasons whose league data and match pages are kept complete
-    "events": {"enabled": None, "leagues": list(LEAGUES), "seasons_back": 0},   # enabled None: on once event data has been used before
+    # WhoScored: every match of "leagues", the fixtures and results of "results", nothing of any other. enabled None: on once event data has been used before
+    "events": {"enabled": None, "leagues": list(LEAGUES), "results": [], "seasons_back": 0},
     "running": {"enabled": False},             # Sofascore's running data: only for someone with Sofascore's consent, so off until switched on
     "limits": dict.fromkeys(SETTABLE),         # most pages or matches fetched in the background per day, per source: None, no limit, unless someone sets one
 }
+
+
+def _chosen(value: Any, current: list[str]) -> list[str]:
+    """The leagues in ``value``. An empty list is a choice (none); a list with no league in it is not one and changes nothing."""
+    if not isinstance(value, (list, tuple)):
+        return current
+    known = [lg for lg in dict.fromkeys(value) if lg in LEAGUES]
+    return known if known or not value else current
 
 
 class AutoSync:
@@ -171,9 +184,13 @@ class AutoSync:
         self._proc: Any = None
         self._proc_label: str | None = None
         self._proc_kind: str | None = None
+        self._proc_key: tuple[str, int] | None = None
+        self._proc_what = ""                          # the matches a matchday or retry run was started for, in words
+        self._proc_had = (0, 0)                       # (matches, results) stored for its league season when it was started
+        self._asking: str | None = None               # what this cycle is reading from Understat at this moment
         self._run_proc: Any = None                    # the running-data reader, a process of its own beside the event fetcher
         self._reapers: set[asyncio.Task] = set()      # tasks that wait for the fetcher to end; kept so they are not collected mid-wait
-        self._log: deque[dict] = deque(maxlen=40)
+        self._log: deque[dict] = deque((wb.store.kv_get(STATE_KEY) or {}).get("log") or [], maxlen=40)
         self.running = False
         self.next_at: float | None = None
         self.next_reason: str | None = None
@@ -195,11 +212,9 @@ class AutoSync:
     def set_prefs(self, patch: dict) -> dict:
         current = self.prefs()
         merged = {**current, **{k: v for k, v in patch.items() if k in ("enabled", "seasons_back") and v is not None}}
+        merged["leagues"] = _chosen(patch.get("leagues"), current["leagues"])
         if isinstance(patch.get("events"), dict):
-            events = {**current["events"], **{k: v for k, v in patch["events"].items() if k in ("enabled", "leagues", "seasons_back")}}
-            events["leagues"] = [lg for lg in events["leagues"] if lg in LEAGUES] or list(LEAGUES)
-            events["seasons_back"] = max(0, min(int(events.get("seasons_back") or 0), 3))
-            merged["events"] = events
+            merged["events"] = self._event_prefs(current["events"], patch["events"])
         if isinstance(patch.get("running"), dict) and "enabled" in patch["running"]:
             merged["running"] = {**current["running"], "enabled": bool(patch["running"]["enabled"])}
         if isinstance(patch.get("limits"), dict):
@@ -212,6 +227,31 @@ class AutoSync:
         self.store.kv_set(PREFS_KEY, merged)
         self.wake()
         return merged
+
+    def _event_prefs(self, current: dict, patch: dict) -> dict:
+        """The WhoScored preferences after a change. ``choice`` is how the Data page sets one league (``{"EPL": "full"}``): the others stay what
+        they are *in effect*, so switching one league on while WhoScored is off does not start reading the rest."""
+        events = {**current, **{k: v for k, v in patch.items() if k in ("enabled", "seasons_back")}}
+        if isinstance(patch.get("choice"), dict):
+            choice = {lg: self.event_choice(lg) for lg in LEAGUES}
+            choice.update({lg: v for lg, v in patch["choice"].items() if lg in LEAGUES and v in EVENT_CHOICES})
+            order = [*(lg for lg in current["leagues"] if lg in LEAGUES), *LEAGUES]      # what was being read keeps its turn
+            events["leagues"] = [lg for lg in dict.fromkeys(order) if choice[lg] == "full"]
+            events["results"] = [lg for lg in LEAGUES if choice[lg] == "results"]
+            events["enabled"] = bool(events["leagues"] or events["results"])
+        else:
+            events["leagues"] = _chosen(patch.get("leagues"), current["leagues"])
+            events["results"] = _chosen(patch.get("results"), current["results"])
+        events["results"] = [lg for lg in events["results"] if lg not in events["leagues"]]
+        events["seasons_back"] = max(0, min(int(events.get("seasons_back") or 0), 3))
+        return events
+
+    def event_choice(self, league: str) -> str:
+        """What WhoScored is read for in this league: ``full`` (every match), ``results`` (fixtures and results only) or ``off`` (nothing)."""
+        if not self.events_enabled():
+            return "off"
+        events = self.prefs()["events"]
+        return "full" if league in events["leagues"] else "results" if league in events["results"] else "off"
 
     # ------------------------------------------------------------------ what the event fetcher needs
 
@@ -339,7 +379,12 @@ class AutoSync:
         to come, xG settling, the twice-daily check), a match page that has settled, a league in its back-off window, and the event
         fetcher's next run. Read from the store only."""
         now = self._clock()
-        found: list[tuple[float, str]] = [(now + self.settings.auto_longest_sleep, "a check in case anything changed")]
+        return min([(now + self.settings.auto_longest_sleep, "a check in case anything changed"), *self._tables_wake(now), *self._events_wake(now),
+                    *self._running_wake(now)], key=lambda t: t[0])
+
+    def _tables_wake(self, now: float) -> list[tuple[float, str]]:
+        """When each kept league's table and match pages are next worth asking Understat for, and why."""
+        found: list[tuple[float, str]] = []
         pages_held = self.budget.left("understat") <= 0
         for code, season in self.tracked():
             label = pretty(code, season)
@@ -353,16 +398,19 @@ class AutoSync:
             ls = self.wb.repo.cached_league(code, season)
             page_due = self.wb.matchsync.next_due(ls) if ls is not None else None
             if page_due is not None:
-                found.append((next_midnight(now), "today's match-page limit is used up") if pages_held and page_due <= now
-                             else (page_due, f"{label}: a match page has settled"))
-        found.extend(self._events_wake(now))
-        found.extend(self._running_wake(now))
-        return min(found, key=lambda t: t[0])
+                found.append((next_midnight(now), "the daily limit you set is used up until then") if pages_held and page_due <= now
+                             else (page_due, f"{label}: match pages whose xG has settled"))
+        return found
 
     @staticmethod
-    def _why(due: matchclock.Due, code: str) -> str:
+    def _why(due: matchclock.Due, code: str, *, own: bool = False) -> str:
+        """What a due table is read for. ``own``: it stands in the league's own row under Understat, so neither is named again."""
         league = LEAGUES[code].name if code in LEAGUES else code
         f = due.fixture
+        if own:
+            if due.why in ("full_time", "result") and f is not None:
+                return f"the result of {f.home} v {f.away}" + (", from the 90th minute" if due.why == "full_time" else "")
+            return matchclock.WHY[due.why]
         if due.why == "full_time" and f is not None:
             return f"Understat's result of {f.home} v {f.away} ({league}), from the 90th minute"
         if due.why == "result" and f is not None:
@@ -372,7 +420,14 @@ class AutoSync:
     # ------------------------------------------------------------------ one cycle
 
     def _note(self, level: str, message: str) -> None:
-        self._log.append({"t": self._clock(), "level": level, "msg": message})
+        self._log.append({"t": self._clock(), "level": level, "msg": message[:1].upper() + message[1:]})
+
+    def _got(self, source: str, what: str, *, more: str = "") -> None:
+        """Something arrived: into the log, and kept as the last thing this source gave (it outlives the log and a restart). ``what`` is
+        said on its own under the source's heading, so it does not name the source; ``more`` ends it, after the source in the log's sentence."""
+        self._note("info", f"read {'' if what[:1].isdigit() else 'the '}{what} from {SOURCE_NAMES[source]}{more}")
+        what += more
+        self.store.kv_set(GOT_KEY, {**(self.store.kv_get(GOT_KEY) or {}), source: {"at": self._clock(), "text": self._log[-1]["msg"], "what": what}})
 
     def _in_backoff(self, key: str) -> bool:
         fail = self.store.kv_get(FAIL_PREFIX + key)
@@ -388,10 +443,10 @@ class AutoSync:
             self.store.kv_delete(FAIL_PREFIX + key)
 
     def tracked(self) -> list[tuple[str, int]]:
-        """League seasons kept current, newest first: every league's current season, then the earlier ones the preferences ask for."""
+        """League seasons kept current, newest first: the current season of the leagues the preferences name, then the earlier ones they ask for."""
         now = current_season(self.wb.today)
-        back = self.prefs()["seasons_back"]
-        return [(code, now - k) for k in range(back + 1) for code in LEAGUES]
+        prefs = self.prefs()
+        return [(code, now - k) for k in range(prefs["seasons_back"] + 1) for code in LEAGUES if code in prefs["leagues"]]
 
     async def run_once(self) -> dict:
         """One cycle. Returns what was done, what failed and whether a backlog remains."""
@@ -409,13 +464,16 @@ class AutoSync:
                         result["backlog"] += 1
                         continue
                     await self._league_season(code, season, result, deadline)
+                self._asking = None
+                tables = [(code, int(season)) for code, _, season in (key.partition(":") for key, v in result["leagues"].items() if v.get("table"))]
+                if tables:
+                    self._got("understat", f"league table{'s' if len(tables) > 1 else ''} of {named(tables)}")
                 await self._events(result)
                 await self._running(result)
                 result["finished"] = self._clock()
-                self._note("info", f"cycle done: {sum(v.get('fetched', 0) for v in result['leagues'].values())} match pages fetched, {len(result['errors'])} problems")
                 return result
             finally:
-                self.running = False
+                self.running, self._asking = False, None
                 self.store.kv_set(STATE_KEY, {"last": {**result, "finished": result.get("finished", self._clock())}, "log": list(self._log)})
 
     async def _housekeeping(self, result: dict) -> None:
@@ -454,6 +512,8 @@ class AutoSync:
             # the source said it is down a moment ago in this cycle: asking it again for the next league only adds to its load
             self._refresh_failed(key, code, season, down, entry, result, note=False)
             return
+        self._asking = f"league table of {pretty(code, season)}"
+        before = self.store.meta("league", key)
         try:
             # with nothing stored the repository answers with a recent failure for a few minutes; the updater keeps its own, longer, count of those
             fetched = await self.wb.repo.league(code, season, refresh=self.store.meta("league", key) is None)
@@ -478,12 +538,15 @@ class AutoSync:
             return
         entry["state"] = "ok"
         self._ok(key)
+        after = self.store.meta("league", key)
+        entry["table"] = after is not None and (before is None or after[0] != before[0])    # asked and answered; False: the stored one was not due yet
         ls = fetched.data
         try:
             allowed = self.budget.left("understat")
             if allowed <= 0 and self.wb.matchsync.pending(ls):
                 entry.update({"fetched": 0, "failed": 0, "remaining": len(self.wb.matchsync.pending(ls)), "held": "today's limit reached"})
                 return
+            self._asking = f"match pages of {pretty(code, season)}"
             run = await self.wb.matchsync.run(ls, limit=allowed, stop=lambda: self._stop or time.monotonic() > deadline, pace=self.settings.page_pace)
             self.budget.spend("understat", run["fetched"] + run["failed"])
             entry.update({"fetched": run["fetched"], "failed": run["failed"], "remaining": run["remaining"]})
@@ -492,7 +555,7 @@ class AutoSync:
             if run["failed"]:
                 result["errors"].append(f"{pretty(code, season)}: {run['failed']} match pages failed ({self.wb.matchsync.last_error or 'unknown'})")
             if run["fetched"]:
-                self._note("info", f"{pretty(code, season)}: fetched {run['fetched']} match pages")
+                self._got("understat", f"{run['fetched']} match page{'s' if run['fetched'] != 1 else ''} of {pretty(code, season)}")
         except Exception as exc:  # pragma: no cover - defensive
             log.exception("match pages for %s failed unexpectedly", pretty(code, season))
             result["errors"].append(f"{pretty(code, season)}: {type(exc).__name__}")
@@ -702,21 +765,16 @@ class AutoSync:
         return out
 
     def _lists(self) -> list[tuple[str, int, float]]:
-        """Leagues whose match list (fixtures, kickoffs, results) should be read on its own, as ``(league, season, not before)``.
-
-        For the leagues with event data that is a list grown old while there was no match to fetch: it is how a fixture moved for television is
-        noticed. For the others it is only when Understat has stopped answering: their tables would stand still, and the list, a few pages a
-        read, keeps their results and fixtures going. Nothing else of theirs is fetched."""
-        now, season = self._clock(), current_season(self.wb.today)
+        """Leagues whose match list (fixtures, kickoffs, results) should be read on its own, as ``(league, season, not before)``: the ones
+        chosen for it alone, and the ones with every match whose list has grown old while there was no match to fetch (it is how a fixture moved
+        for television is noticed). A league WhoScored is off for is never in it, whatever Understat is doing: until December 2026 the lists of
+        leagues nobody had chosen were read as soon as Understat stopped answering. The Data page says instead that they stand still."""
+        prefs, season = self.prefs()["events"], current_season(self.wb.today)
         out = []
         for code in LEAGUES:
             key = f"{code}:{season}"
-            if self._in_backoff(f"events:{key}"):
+            if (code not in prefs["leagues"] and code not in prefs["results"]) or self._in_backoff(f"events:{key}"):
                 continue
-            if code not in self.prefs()["events"]["leagues"]:
-                meta = self.store.meta("league", key)
-                if meta is not None and now - meta[0] < LISTS_ONLY_AFTER:
-                    continue
             last = float((self.store.kv_get(LIST_RUN_PREFIX + key) or {}).get("at", 0))
             out.append((code, season, max(ML.stamp(self.store, code, season), last) + LIST_AGE))
         return out
@@ -730,11 +788,11 @@ class AutoSync:
         if self._proc_alive():   # its end wakes the updater by itself; a match finishing meanwhile still does
             return later if self._proc_kind in ("backfill", "list") else []
         if due:
-            return [(now, "reading matches that have finished")]
+            return [(now, "matches that have just finished")]
         if later and not self.events_capability()["available"]:
             later = []
         if self.store.kv_get(EVENT_RETRY_KEY):
-            return [(now, "reading again the matches you asked for")]
+            return [(now, "the matches you asked to read again")]
         if not self.events_capability()["available"]:
             return later
         waiting = [not_before for *_rest, not_before in self._backfill()]
@@ -742,11 +800,11 @@ class AutoSync:
         rested = float(self.store.kv_get(EVENT_LAST_END) or 0) + EVENT_REST
         found = list(later)
         if waiting and self.budget.left("whoscored") <= 0:
-            found.append((next_midnight(now), "today's event-data limit is used up"))
+            found.append((next_midnight(now), "the daily limit you set is used up until then"))
         elif waiting:
-            found.append((max(now, min(waiting), rested), "catching up on event data"))
+            found.append((max(now, min(waiting), rested), "the missing matches"))
         if lists:
-            found.append((max(now, min(lists), rested), "reading fixtures and results from WhoScored"))
+            found.append((max(now, min(lists), rested), "fixtures and results"))
         # held for a matchday read: that read wakes the updater, and its end wakes it again
         return [*later, *(x for x in found[len(later):] if not any(t - x[0] < CLEARANCE for t, _why in later))]
 
@@ -773,26 +831,62 @@ class AutoSync:
             self._fail(f"events:{code}:{season}", f"{type(exc).__name__}: {exc}")
             result["errors"].append(f"could not start the event fetcher: {type(exc).__name__}")
             return
-        self._proc_label = label
+        self._proc_label, self._proc_key, self._proc_what = label, (code, season), ""
         self._proc_kind = "matchday" if targets else "retry" if games else "list" if list_only else "backfill"
+        self._proc_had = self._stored(code, season)
         result["events"]["started"] = label
         if targets:
-            names = ", ".join(f"{t['home']} v {t['away']}" for t in targets[:3]) + (f" and {len(targets) - 3} more" if len(targets) > 3 else "")
-            moments = {t["moment"] for t in targets}
-            self._note("info", f"reading {names} ({label}) at {'half time and full time' if len(moments) > 1 else 'half time' if 'ht' in moments else 'full time'}")
+            self._proc_what = ", ".join(f"{t['home']} v {t['away']}" for t in targets[:3]) + (f" and {len(targets) - 3} more" if len(targets) > 3 else "")
         elif games:
-            self._note("info", f"reading {len(games)} match{'es' if len(games) > 1 else ''} of {label} again, as asked")
+            self._proc_what = f"{len(games)} match{'es' if len(games) > 1 else ''} again, as you asked"
         elif list_only:
             self.store.kv_set(LIST_RUN_PREFIX + f"{code}:{season}", {"at": self._clock()})
-            self._note("info", f"reading the fixtures and results of {label} from WhoScored")
         else:
-            stored = len(self.wb.events.match_ids(code, season))
-            self.store.kv_set(EVENT_RUN_PREFIX + f"{code}:{season}", {"played": played, "stored": stored, "at": self._clock()})
-            self._note("info", f"started the event fetcher for {label} ({(played or 0) - stored} matches missing)" if played
-                       else f"started the event fetcher for {label}: reading its fixtures and results first")
+            self.store.kv_set(EVENT_RUN_PREFIX + f"{code}:{season}", {"played": played, "stored": self._proc_had[0], "at": self._clock()})
         reaper = asyncio.create_task(self._reap(self._proc, handle, f"{code}:{season}"))
         self._reapers.add(reaper)
         reaper.add_done_callback(self._reapers.discard)
+
+    def _stored(self, code: str, season: int) -> tuple[int, int]:
+        """(matches read in full, results in the match list) stored from WhoScored for this league season."""
+        held = self.wb.events.match_list(code, season)
+        return len(self.wb.events.match_ids(code, season)), sum(1 for r in held["rows"] if r["done"]) if held else 0
+
+    def _note_run(self, key: str) -> None:
+        """What a WhoScored run that has ended gave, in words: matches, results, or nothing new."""
+        name, kind, what = self._named(key), self._proc_kind, self._proc_what
+        code, _, season = key.partition(":")
+        matches, results = (now - had for now, had in zip(self._stored(code, int(season)), self._proc_had, strict=True))
+        if kind != "list" and matches > 0:
+            self._got("whoscored", f"{matches} match{'es' if matches != 1 else ''} of {name}", more=f": {what}" if kind == "matchday" else "")
+        elif kind == "matchday":
+            self._note("info", f"looked at {what} ({name}) on WhoScored: not over yet")
+        elif results > 0:
+            self._got("whoscored", f"fixtures and results of {name}", more=f": {results} {'result' if results == 1 else 'results'}{' more' if self._proc_had[1] else ''}")
+        elif kind == "list":
+            self._note("info", f"looked at the fixtures and results of {name} on WhoScored: nothing new")
+        else:
+            self._note("info", f"looked for matches of {name} on WhoScored: nothing new")
+
+    def doing(self) -> list[dict[str, Any]]:
+        """What is being read at this moment, source by source: ``what`` for the Data page (it stands under the source's name), ``text`` where
+        it stands alone, ``short`` for the top bar."""
+        out: list[dict[str, Any]] = []
+        if self._asking:
+            out.append({"source": "understat", "what": self._asking, "text": f"Asking Understat for the {self._asking}", "short": "Understat"})
+        if self._proc_alive() and self._proc_key is not None:
+            (code, season), name = self._proc_key, self._proc_label
+            league = LEAGUES[code].name if code in LEAGUES else code
+            run = self.wb.events.status(code, season) or {}
+            far = f" ({run.get('done') or 0} of {run['total']} done)" if run.get("running") and run.get("total") else ""
+            what = {"list": f"fixtures and results of {name}", "backfill": f"missing matches of {name}"}
+            kind = self._proc_kind or "backfill"
+            this = what.get(kind) or f"{self._proc_what} ({name})"
+            out.append({"source": "whoscored", "league": code, "season": season, "what": this + (far if kind == "backfill" else ""),
+                        "text": f"Reading {'the ' if kind in what else ''}{this} from WhoScored" + (far if kind == "backfill" else ""), "short": f"{league} {'results' if kind == 'list' else 'matches'}"})
+        if self._run_alive():
+            out.append({"source": "sofascore", "what": f"running data of up to {RUNNING_BATCH} matches", "text": f"Reading up to {RUNNING_BATCH} matches' running data from Sofascore", "short": "running data"})
+        return out
 
     @staticmethod
     def _named(key: str) -> str:
@@ -809,10 +903,10 @@ class AutoSync:
         if code != 0:
             why = await asyncio.to_thread(last_error, self.settings.data_dir / "logs" / f"events-{key.replace(':', '-')}.log")
             self._fail(f"events:{key}", f"the fetcher exited with status {code}" + (f": {why}" if why else ""))
-            self._note("warn", f"event fetcher for {self._named(key)} exited with status {code}" + (f": {why}" if why else ""))
+            self._note("warn", f"reading {self._named(key)} from WhoScored stopped with status {code}" + (f": {why}" if why else ""))
         else:
             self._ok(f"events:{key}")
-            self._note("info", f"event fetcher for {self._named(key)} finished")
+            self._note_run(key)
         self.wake()  # look again at once: there may be more to fetch
 
     # ------------------------------------------------------------------ running data (Sofascore)
@@ -835,7 +929,7 @@ class AutoSync:
             return free, "running data: this week's 20 matches are read"
         last = self.store.kv_get(RUNNING_LAST) or {}
         at = float(last.get("at") or 0) + (RUNNING_REST if last.get("read") else RUNNING_IDLE)
-        return max(now, at), "reading running data from Sofascore"
+        return max(now, at), "the newest matches"
 
     def _running_wake(self, now: float) -> list[tuple[float, str]]:
         due = self._running_due(now)
@@ -862,7 +956,6 @@ class AutoSync:
             result["errors"].append(f"could not start the running-data reader: {type(exc).__name__}")
             return
         result["running_data"]["started"] = True
-        self._note("info", f"reading running data from Sofascore (at most {RUNNING_BATCH} matches)")
         reaper = asyncio.create_task(self._reap_running(self._run_proc, handle))
         self._reapers.add(reaper)
         reaper.add_done_callback(self._reapers.discard)
@@ -880,7 +973,11 @@ class AutoSync:
             self._note("warn", "running data: " + (why or f"the reader exited with status {code}"))
         else:
             self._ok("running")
-            self._note("info", f"running data: {status.get('done', 0)} match{'es' if status.get('done', 0) != 1 else ''} read")
+            done = int(status.get("done") or 0)
+            if done:
+                self._got("sofascore", f"running data of {done} match{'es' if done != 1 else ''}")
+            else:
+                self._note("info", "looked for running data on Sofascore: nothing new")
         self.wake()
 
     def _fail_running(self, error: str) -> None:
@@ -955,11 +1052,13 @@ class AutoSync:
         now = current_season(self.wb.today)
         limits = {s: self.budget.limit(s) for s in SETTABLE}
         out = []
-        for code, season in self.tracked():
+        kept = self.tracked()
+        chosen = [(code, now - back) for back in range(prefs["events"]["seasons_back"] + 1) for code in prefs["events"]["leagues"]] if events_on else []
+        for code, season in dict.fromkeys([*kept, *chosen]):
             ls = self.wb.fill.cached(code, season)
             if ls is None:
                 continue
-            pages = len(self.wb.matchsync.pending(ls))
+            pages = len(self.wb.matchsync.pending(ls)) if (code, season) in kept else 0
             row = {"league": code, "season": season, "label": pretty(code, season), "pages_left": pages, "pages_days": _days(pages, limits["understat"])}
             if events_on and code in prefs["events"]["leagues"] and season >= now - prefs["events"]["seasons_back"]:
                 book = ledger.failures(self.store, code, season)
@@ -979,12 +1078,15 @@ class AutoSync:
         return {
             "enabled": bool(self.settings.auto and self.prefs()["enabled"]), "running": self.running, "next_at": self.next_at, "next_reason": self.next_reason,
             "finished": last.get("finished"), "errors": len(last.get("errors") or []), "backlog": last.get("backlog", 0),
-            "events_running": self._proc_label if self._proc_alive() else None,
+            "events_running": self._proc_label if self._proc_alive() else None, "doing": next((d["short"] for d in self.doing()), None),
         }
 
     def state(self) -> dict:
+        from app.sync.agenda import agenda
+
         saved = self.store.kv_get(STATE_KEY) or {}
         cap = self.events_capability()
+        plan, running = self.plan(), self.running_state()
         return {
             "auto": self.settings.auto, "prefs": self.prefs(), "running": self.running, "next_at": self.next_at, "next_reason": self.next_reason,
             "last": saved.get("last"), "log": list(self._log) or saved.get("log", []),
@@ -992,8 +1094,8 @@ class AutoSync:
                        "process_kind": self._proc_kind if self._proc_alive() else None,
                        "control": ledger.control(self.store), "retry": self.store.kv_get(EVENT_RETRY_KEY) or [],
                        "rest_until": float(self.store.kv_get(EVENT_LAST_END) or 0) + EVENT_REST},
-            "running_data": self.running_state(),
-            "budget": self.budget.summary(), "today": self.todays_matches(), "plan": self.plan(),
+            "running_data": running, "agenda": agenda(self, plan=plan, running=running),
+            "budget": self.budget.summary(), "today": self.todays_matches(), "plan": plan,
             "failures": {k[len(FAIL_PREFIX):]: v for k, v in self.store.kv_prefix(FAIL_PREFIX).items() if v},
             "tracked": [{"league": c, "season": s} for c, s in self.tracked()],
         }
