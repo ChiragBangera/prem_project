@@ -495,7 +495,8 @@ await check("manager stints render as a table when managers.json has them", asyn
   await page.waitForFunction(() => /Test Manager A/.test(document.querySelector("main")?.innerText || ""), null, { timeout: 30000 });
   const text = await page.locator("main").innerText();
   expect(text.includes("Test Manager A") && text.includes("Test Manager B") && text.includes("now"), "manager table missing");
-  await page.unroute("**/api/team?*");
+  // the request the reload dropped may still be with the handler above: answering it after this is an error nobody waits for, and ended the whole run
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 console.log("Player");
