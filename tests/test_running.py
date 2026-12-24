@@ -60,6 +60,15 @@ def test_line_ups_keep_who_played_with_his_minutes_and_never_a_made_up_zero():
     assert sofa.has_running(full) and len(full) == 22
 
 
+@pytest.mark.parametrize("body", ['{"error": {"code": 403, "reason": "challenge"}}', "<html>Blocked by your\n organisation</html>"])
+def test_a_refusal_keeps_what_was_answered_so_a_bot_check_and_a_blocked_network_can_be_told_apart(body):
+    reader = sofa.Reader()
+    reader.driver = type("Driver", (), {"execute_async_script": lambda self, *_a: {"status": 403, "body": body}})()
+    with pytest.raises(sofa.SofaUnavailable) as err:
+        reader.get("/event/1/lineups")
+    assert err.value.status == 403 and " ".join(body.split()) in str(err.value)
+
+
 def test_the_season_and_the_finished_matches_are_read_from_their_lists():
     assert sofa.season_label(2026) == "26/27" and sofa.season_label(2099) == "99/00"
     assert sofa.parse_seasons({"seasons": [{"year": "27/28", "id": 1}, {"year": "26/27", "id": 96668}]}, 2026) == 96668

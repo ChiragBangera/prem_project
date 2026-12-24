@@ -905,6 +905,8 @@ class AutoSync:
             why = await asyncio.to_thread(last_error, self.settings.data_dir / "logs" / f"events-{key.replace(':', '-')}.log")
             self._fail(f"events:{key}", f"the fetcher exited with status {code}" + (f": {why}" if why else ""))
             self._note("warn", f"reading {self._named(key)} from WhoScored stopped with status {code}" + (f": {why}" if why else ""))
+            # a run that failed found out nothing: only the wait after a failure holds the next one, not the hours after a look that gave nothing new
+            self.store.kv_delete((LIST_RUN_PREFIX if self._proc_kind == "list" else EVENT_RUN_PREFIX) + key)
         else:
             self._ok(f"events:{key}")
             self._note_run(key)

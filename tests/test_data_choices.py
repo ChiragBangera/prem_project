@@ -13,7 +13,7 @@ from app.events import matchlist as ML
 from app.jobs import JobManager
 from app.leagues import LEAGUES
 from app.sync.agenda import agenda
-from app.sync.autosync import EVENT_REST, LIST_AGE, AutoSync
+from app.sync.autosync import BACKOFF_BASE, EVENT_REST, LIST_AGE, AutoSync
 
 from .conftest import raw_league
 from .test_autosync import Proc, make, run
@@ -443,5 +443,27 @@ def test_a_league_that_stands_still_does_not_look_complete(tmp_path, monkeypatch
         now[0] += 60 * DAY                                                                       # two months of matches that nobody gave us the results of
         row = next(r for r in wb.data.coverage_matrix() if r["league"] == "La_liga")
         assert row["finished"] == len(kicked) and row["over"] > row["finished"]
+
+    going(body)
+
+
+@pytest.mark.parametrize("choice", ["full", "results"])
+def test_a_run_that_failed_is_tried_again_after_its_wait_and_never_called_a_look_that_found_nothing(tmp_path, monkeypatch, choice):
+    async def body(wbs):
+        wb, _provider, spawned, now = app(tmp_path, monkeypatch, proc=lambda: Proc(code=2), leagues=["EPL"], events={"choice": {"EPL": choice}, "seasons_back": 0})
+        wbs.append(wb)
+        wb.auto.set_prefs({"events": {"choice": {lg: "off" for lg in LEAGUES if lg != "EPL"}}})
+
+        async def cycle():
+            await wb.auto.run_once()
+            await asyncio.gather(*wb.auto._reapers)
+            return len([c for c in spawned if "events" in c])
+
+        assert await cycle() == 1
+        cell = cells(agenda(wb.auto), "whoscored")["EPL"]
+        assert cell["state"] == "waiting" and "status 2" in cell["why"]
+        now[0] += BACKOFF_BASE + 1
+        assert cells(agenda(wb.auto), "whoscored")["EPL"]["state"] == "due"                       # not "on hold": nobody knows what the site has
+        assert await cycle() == 2
 
     going(body)
