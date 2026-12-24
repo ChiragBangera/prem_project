@@ -15,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from app.stats import outcome_probs, poisson_binomial
 
@@ -110,7 +110,8 @@ def _player_once(p: PlayerSeason, surplus: list[tuple[RosterEntry, list[Shot]]])
             new[k] -= getattr(r, k)
         new["npg"] -= r.goals - sum(1 for s in pens if s.result == "Goal")
         new["npxg"] -= r.xg - sum(s.xg for s in pens)
-    return dataclasses.replace(p, **{k: max(0, v) for k, v in new.items()})
+    counted: dict[str, Any] = {k: max(0, v) for k, v in new.items()}
+    return dataclasses.replace(p, **counted)
 
 
 # ------------------------------------------------------------------ a player's own page
@@ -146,5 +147,6 @@ def career_once(career: list[CareerSeason], appearances: list[Appearance], extra
     out = []
     for c in career:
         mine = [a for a in extra if a.season == c.season and c.season in wrong and c.team in a.clubs]
-        out.append(dataclasses.replace(c, **{k: max(0, getattr(c, k) - sum(getattr(a.row, k) for a in mine)) for k in fields}) if mine else c)
+        counted: dict[str, Any] = {k: max(0, getattr(c, k) - sum(getattr(a.row, k) for a in mine)) for k in fields}
+        out.append(dataclasses.replace(c, **counted) if mine else c)
     return out, wrong
