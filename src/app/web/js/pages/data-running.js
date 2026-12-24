@@ -2,7 +2,7 @@
 import { html, useState } from "../lib/html.js";
 import { api, invalidate } from "../lib/api.js";
 import { plural, relTime } from "../lib/format.js";
-import { Badge, Button, Card, Notice, Switch } from "../ui/common.js";
+import { Badge, Button, Card, Notice } from "../ui/common.js";
 import { Progress } from "./data-tools.js";
 
 const nowSec = () => Date.now() / 1000;
@@ -45,7 +45,7 @@ export function RunningCard({ auto, reload }) {
       onClick=${() => act(() => api.post("/api/running/now"))} title=${readHint}>Read now</${Button}>`}>
     <div class="stack" style=${{ "--gap": "14px" }}>
       <div class="row between wrap" style=${{ gap: "12px" }}>
-        <${Switch} checked=${Boolean(r.enabled)} onChange=${(v) => act(() => api.put("/api/data/auto", { running: { enabled: v } }))}>Read running data from Sofascore</${Switch}>
+        <span class="small secondary">Switched on and off under What you asked for.</span>
         <${Badge} tone=${state.tone}>${state.word}</${Badge}>
       </div>
       ${state.text ? html`<p class="small secondary">${state.text}</p>` : null}

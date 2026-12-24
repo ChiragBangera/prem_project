@@ -856,12 +856,12 @@ await check("guide opens", async () => {
   await noBug();
   expect((await page.locator("main .card").count()) >= 3, "guide cards missing");
 });
-await check("data page: sources, coverage and event data are shown, nothing crashes while the demo fills in", async () => {
+await check("data page: sources, coverage and the folded parts are shown, nothing crashes while the demo fills in", async () => {
   await go("/data");
   await noBug();
   const text = await bodyText();
   expect(text.includes("Demo world"), "demo source tile missing");
-  expect(text.includes("What is on this computer") && text.includes("Event data: what is stored"), "coverage and event cards missing");
+  expect(text.includes("What is on this computer") && text.includes("Actions") && text.includes("Storage and tools"), "coverage or the folded parts missing");
   expect((await page.locator("main table.data tbody tr").count()) >= 1, "coverage table empty");
 });
 

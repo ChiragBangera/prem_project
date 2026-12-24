@@ -3,7 +3,7 @@
 import { html, useState } from "../lib/html.js";
 import { api, invalidate, useApi } from "../lib/api.js";
 import { leagueName } from "../lib/scope.js";
-import { cls, plural, seasonLabel } from "../lib/format.js";
+import { plural, seasonLabel } from "../lib/format.js";
 import { Async, Badge, Button, Card, Notice, Select } from "../ui/common.js";
 import { DataTable } from "../ui/table.js";
 import { Progress } from "./data-tools.js";
@@ -101,7 +101,7 @@ export function FetchPlan({ auto }) {
     { key: "pages_days", label: "Takes about", sortable: false, render: (r) => (r.pages_left ? timeText(r.pages_left * 1.7, r.pages_days) : html`<span class="muted">complete</span>`) },
     ...(events ? [
       { key: "events_stored", label: "Event matches stored", num: true, sortable: false, render: (r) => r.events_stored ?? "–" },
-      { key: "events_parked", label: "For you", title: "Matches that could not be read and wait for your decision under Event matches to review", num: true, sortable: false, render: (r) => r.events_parked || "–" },
+      { key: "events_parked", label: "For you", title: "Matches that could not be read and wait for your decision under Event data: needs your eye", num: true, sortable: false, render: (r) => r.events_parked || "–" },
       { key: "events_days", label: "Event backlog", sortable: false, render: (r) => (r.events_played == null ? "" : r.events_left ? html`${plural(r.events_left, "match", "matches")}, ${timeText(r.events_left * 26, r.events_days)}` : html`<span class="muted">No backlog on saved schedule</span>`) },
     ] : []),
   ];
@@ -203,17 +203,23 @@ function Review({ league, season, reloadAll }) {
   }}</${Async}>`;
 }
 
+const needs = (e) => (e.unlinked_n || 0) + (e.matches_unlinked || 0) + (e.failed_n || 0);
+
+/** How many players, fixtures and failed matches wait for a person, over all league seasons. */
+export const reviewNeeds = (status) => (status.events || []).reduce((n, e) => n + needs(e), 0);
+
+/** The review of one league season, the ones that need a look first. The page puts it in a card when something does, and folds it away when not. */
 export function EventReview({ status, meta, reload }) {
   const items = (status.events || []).filter((e) => e.matches > 0 || e.failed_n > 0);
-  const needs = (e) => (e.unlinked_n || 0) + (e.matches_unlinked || 0) + (e.failed_n || 0);
-  const ordered = [...items].sort((a, b) => needs(b) - needs(a) || b.season - a.season);
+  const order = meta.meta.leagues.map((l) => l.code);
+  const ordered = [...items].sort((a, b) => needs(b) - needs(a) || b.season - a.season || order.indexOf(a.league) - order.indexOf(b.league));
   const [selection, setPick] = useState("");
   if (!items.length) return null;
   const options = ordered.map((e) => ({ value: `${e.league}:${e.season}`, label: `${leagueName(meta.meta, e.league)} ${seasonLabel(e.season)}${needs(e) ? ` · ${needs(e)} to look at` : ""}${e.matches_conflicted ? ` · ${plural(e.matches_conflicted, "discrepancy", "discrepancies")}` : ""}` }));
   const pick = options.some((o) => o.value === selection) ? selection : options[0].value;
   const [league, season] = pick.split(":");
-  return html`<${Card} title="Event data: needs your eye" sub="Review uncertain links and failed downloads. You can undo links below."
-    actions=${html`<${Select} compact label="League season" value=${pick} options=${options} onChange=${setPick} />`}>
-    <div class=${cls("stack")}><${Review} key=${pick} league=${league} season=${Number(season)} reloadAll=${reload} /></div>
-  </${Card}>`;
+  return html`<div class="stack" style=${{ "--gap": "14px" }}>
+    <div><${Select} compact label="League season" value=${pick} options=${options} onChange=${setPick} /></div>
+    <${Review} key=${pick} league=${league} season=${Number(season)} reloadAll=${reload} />
+  </div>`;
 }
