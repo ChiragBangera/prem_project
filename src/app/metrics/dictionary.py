@@ -75,8 +75,8 @@ SOURCES: list[dict] = [
     {
         "key": "sofascore", "name": "Sofascore (running data)", "kind": "web service, read by a browser, only with Sofascore's consent",
         "what": "How far and how fast each player ran in a match, from Sofascore's tracking: distance covered, the distance in its running, high-speed and sprint bands, the number of sprints and his top speed.",
-        "how": "Sofascore's terms forbid reading it automatically without its consent, so it stays switched off (on the Data page) unless you have that consent. Then it keeps to the terms agreed: the Premier League and Serie A only, finished matches only, at most 20 matches a week, newest first, several seconds between requests and one request per match. A match is read once and kept on this computer; nothing is passed on.",
-        "limits": "Only matches Sofascore tracked. At 20 matches a week it covers the recent rounds, not whole earlier seasons. The speed bands are Sofascore's own. Goalkeepers are not ranked on it.",
+        "how": "Sofascore's terms forbid reading it automatically without its consent, so it stays switched off (on the Data page) unless you have that consent. Then it reads the Premier League and Serie A only, finished matches only, newest first, at most 20 matches a week (or every match of this season, a few an hour, if you choose that because Sofascore agreed to it), several seconds between requests and one request per match. A match is read once and kept on this computer; nothing is passed on.",
+        "limits": "Only matches Sofascore tracked. At 20 matches a week it covers the recent rounds; earlier seasons are not read. The speed bands are Sofascore's own. Goalkeepers are not ranked on it.",
         "parts": [{"name": "Line-ups (one per match)", "fields": [
             ("player.id, name, position, substitute", "Who played, and whether he came off the bench. Matched to Understat players by the same strict rule as the event data: a name it cannot place with certainty is left out."),
             ("statistics.minutesPlayed", "His minutes: every running number per 90 is over these."),

@@ -231,8 +231,7 @@ def cmd_events_sync(args: argparse.Namespace) -> int:
     from app.events import ledger
     from app.events.fetch import FetchUnavailable, read_results, read_targets, sync_season
     from app.events.store import EventStore
-    from app.sync.autosync import PREFS_KEY
-    from app.sync.budget import Budget, chosen_limits
+    from app.sync.budget import PREFS_KEY, Budget, chosen_limits
 
     settings = Settings.from_env()
     seasons = [int(x) for x in args.seasons.split(",") if x.strip()] if args.seasons else [current_season()]
@@ -284,7 +283,7 @@ def cmd_events_sync(args: argparse.Namespace) -> int:
 
 
 EVENT_KINDS = ("events", "ws_list", "ws_raw", "ws_silver", "ws_gold", "sofa_run")  # "events" is the first version's summed rows; the rest are the layers that replaced it.
-# Running data (sofa_run) is kept with them: Sofascore allows 20 matches a week, so it would take weeks to read again.
+# Running data (sofa_run) is kept with them: they are read a few at a time, so it would take weeks to read again.
 
 
 def cmd_events_import(args: argparse.Namespace) -> int:
@@ -379,30 +378,35 @@ def cmd_events(args: argparse.Namespace) -> int:
 
 
 def cmd_running(args: argparse.Namespace) -> int:
-    """Running data (distance, sprints, top speed) from Sofascore: read the newest finished matches, within the weekly limit."""
+    """Running data (distance, sprints, top speed) from Sofascore: read the newest finished matches, within the weekly limit if there is one."""
     _apply_env(args)
     from app.data.store import Store
-    from app.running.store import WEEKLY_LIMIT, RunningStore
+    from app.running.store import RunningStore
     from app.running.sync import sync
 
     if getattr(args, "running_command", "") != "sync":
-        print("Use `prem running sync` to read the newest finished matches' running data from Sofascore (at most 20 matches a week).")
+        print("Use `prem running sync` to read the newest finished matches' running data from Sofascore (at most 20 matches a week, unless you chose every match on the Data page).")
         return 1
     settings = Settings.from_env()
     store = Store(settings.db_path)
     rs = RunningStore(store)
     season = int(args.season) if args.season else current_season()
     leagues = [x.strip() for x in args.leagues.split(",") if x.strip()]
-    args.limit = max(0, min(args.limit, WEEKLY_LIMIT))   # lower is allowed; higher than what Sofascore agreed to is not
+    most = rs.limit()                          # lower is allowed; higher than what was chosen on the Data page is not
+    limit = most if args.limit is None else max(0, args.limit if most is None else min(args.limit, most))
+
+    def allowance() -> str:
+        return "no weekly limit" if limit is None else f"{rs.left(limit)} of {limit} reads left this week"
+
     args.pause = max(5.0, args.pause)
     signal.signal(signal.SIGTERM, _stop_like_ctrl_c)
-    print(f"Running data {season}: {', '.join(leagues)} from Sofascore ({rs.left(args.limit)} of {args.limit} reads left this week)")
+    print(f"Running data {season}: {', '.join(leagues)} from Sofascore ({allowance()})")
     try:
-        status = sync(rs, leagues, season, browser=args.browser, headless=not args.visible, limit=args.limit, batch=args.batch, pause=args.pause)
+        status = sync(rs, leagues, season, browser=args.browser, headless=not args.visible, limit=limit, batch=args.batch, pause=args.pause)
         for league in leagues:
             stored, tracked = rs.count(league, season)
             print(f"{league} {season}: {stored} matches stored, {tracked} with running data.")
-        print(f"{status.get('done', 0)} read now, {status.get('failed', 0)} failed; {rs.left(args.limit)} reads left this week.")
+        print(f"{status.get('done', 0)} read now, {status.get('failed', 0)} failed; {allowance()}.")
         return 0 if not status.get("last_error") else 1
     except KeyboardInterrupt:
         print("Stopped. Everything read so far is saved.")
@@ -498,12 +502,12 @@ def build_parser() -> argparse.ArgumentParser:
     running = sub.add_parser("running", help="running data (distance, sprints, top speed) from Sofascore")
     running.set_defaults(func=cmd_running)
     rsub = running.add_subparsers(dest="running_command")
-    rsync = rsub.add_parser("sync", help="read the newest finished matches not stored yet (at most 20 a week)")
+    rsync = rsub.add_parser("sync", help="read the newest finished matches not stored yet (at most 20 a week, unless you chose every match on the Data page)")
     rsync.add_argument("--data-dir", help="where the cache lives (default: <repo>/.prem-data)")
     rsync.add_argument("--leagues", default="EPL,Serie_A", help="comma-separated: EPL, Serie_A (the leagues Sofascore agreed to)")
     rsync.add_argument("--season", default="", help="start year (default: current season)")
-    rsync.add_argument("--limit", type=int, default=20, help="matches a week, at most (default and ceiling 20, what Sofascore agreed to)")
-    rsync.add_argument("--batch", type=int, default=None, help="matches this run, at most (default: whatever the week allows)")
+    rsync.add_argument("--limit", type=int, default=None, help="matches a week, at most (default and ceiling 20; none if you chose every match on the Data page)")
+    rsync.add_argument("--batch", type=int, default=None, help="matches this run, at most (default: what the week allows, 20 at most)")
     rsync.add_argument("--pause", type=float, default=8.0, help="wait this to twice this many seconds between requests (default 8, at least 5)")
     rsync.add_argument("--browser", help="path to Chrome, Chromium or Brave (found automatically if omitted)")
     rsync.add_argument("--visible", action="store_true", help="show the browser window")

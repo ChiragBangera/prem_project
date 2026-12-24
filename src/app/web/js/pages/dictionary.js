@@ -14,7 +14,7 @@ const TABS = [
 ];
 const SOURCE_NAME = { understat: "Understat", whoscored: "WhoScored events", both: "Understat + events", sofascore: "Sofascore running data", espn: "ESPN squad lists", derived: "Derived" };
 const NEEDS_TEXT = { base: "Needs only season totals, which exist for everything loaded.", shots: "Needs Understat match pages, downloaded in the background.", events: "Needs event data (passes, duels, tackles, carries).",
-  running: "Needs running data from Sofascore's tracking (Premier League and Serie A, at most about 20 matches a week, only with Sofascore's consent)." };
+  running: "Needs running data from Sofascore's tracking (Premier League and Serie A, this season's matches, newest first, only with Sofascore's consent)." };
 
 function Typical({ m, stats, roles }) {
   if (!stats) return null;

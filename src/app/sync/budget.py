@@ -17,6 +17,7 @@ from typing import Any
 
 SOURCE_NAMES = {"understat": "Understat", "whoscored": "WhoScored", "sofascore": "Sofascore"}    # as a person reads them
 
+PREFS_KEY = "autosync:prefs"  # what a person chose on the Data page (see app.sync.autosync.DEFAULT_PREFS)
 PREFIX = "budget:"
 # Understat match pages, WhoScored matches caught up on (about 15 s of browsing each), and WhoScored matches read at half time or full
 # time on the day they are played.

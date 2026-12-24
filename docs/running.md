@@ -42,7 +42,7 @@ Add `-Folder "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"` to put it in 
 | `prem events import` | Adopt event pages the download cache already holds (offline), then derive from them |
 | `prem events reclaim --yes` | Delete the download cache's duplicate event pages (the store keeps every match) |
 | `prem rebuild` | Bring every derived event layer up to date with the current definitions, from the stored pages, with no network |
-| `prem running sync` | Read running data (distance, sprints, top speed) from Sofascore, only if you have its consent (see [data.md](data.md#running-data-optional-only-with-sofascores-consent)). `--leagues`, `--season`, `--limit` (at most 20 a week), `--batch`, `--pause`, `--browser`, `--visible` |
+| `prem running sync` | Read running data (distance, sprints, top speed) from Sofascore, only if you have its consent (see [data.md](data.md#running-data-optional-only-with-sofascores-consent)). `--leagues`, `--season`, `--limit` (at most 20 a week, unless every match was chosen on the Data page), `--batch`, `--pause`, `--browser`, `--visible` |
 | `prem clear --yes` | Delete stored league, match and player data (your shortlist stays; event and running data stay unless you add `--events`) |
 
 The server writes what it does and any error, with its traceback, to `<data dir>/logs/server.log` (rotated; the event fetcher keeps its own logs in the same folder), so a problem seen in the browser can be traced even when the server was started in the background.

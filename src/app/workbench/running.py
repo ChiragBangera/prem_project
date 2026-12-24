@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from app.leagues import LEAGUES, current_season, season_label
 from app.running import link
 from app.running.sofa import TOURNAMENTS
-from app.running.store import WEEKLY_LIMIT, RunningStore
+from app.running.store import RunningStore
 from app.workbench.part import Part
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -115,7 +115,7 @@ class Running(Part):
     # ------------------------------------------------------------------ the Data page
 
     def status(self) -> dict:
-        """Per league: matches stored and tracked this season; the week's reads; the last run."""
+        """Per league: matches stored and tracked this season; the week's reads and how many are left (None: no weekly number); the last run."""
         season = current_season(self.today)
         leagues = []
         for code in TOURNAMENTS:
@@ -123,6 +123,6 @@ class Running(Part):
                 continue
             stored, tracked = self.count(code, season)
             leagues.append({"league": code, "name": LEAGUES[code].name, "season": season, "label": season_label(season), "stored": stored, "tracked": tracked})
-        reads = self.rs.reads()
-        return {"leagues": leagues, "weekly_limit": WEEKLY_LIMIT, "reads_week": len(reads), "left": self.rs.left(),
-                "next_free": self.rs.next_free(), "last_run": self.rs.status() or None, "credit": CREDIT}
+        limit = self.rs.limit()
+        return {"leagues": leagues, "weekly_limit": limit, "reads_week": len(self.rs.reads()), "left": self.rs.left(limit),
+                "next_free": self.rs.next_free(limit), "last_run": self.rs.status() or None, "credit": CREDIT}

@@ -310,7 +310,7 @@ PLAYER_METRICS: tuple[Metric, ...] = (
 
     # ------------------------------------------------------------------ running (Sofascore's tracking)
     counter("run_minutes", "Minutes tracked", "Min tracked", "running", hib=None, formula="Sum of his minutes in the stored matches Sofascore tracked", inputs=("r_min",), num="r_min",
-            **R, roles=OUTFIELD, what="The minutes behind his running numbers: only matches Sofascore tracked count, and only those read so far (at most about 20 a week).",
+            **R, roles=OUTFIELD, what="The minutes behind his running numbers: only matches Sofascore tracked count, and only those read so far (newest first, a few at a time).",
             read="The sample behind every running number. One match is a snapshot of a role and a game, not a profile."),
     rate("km90", "Distance per 90", "km/90", "running", "r_km", per="r_min", decimals=1, hib=None, k=180.0, min_den=30.0, roles=OUTFIELD,
          formula="kilometres covered × 90 ÷ minutes tracked", inputs=("r_km", "r_min"), **R,

@@ -12,9 +12,10 @@ from app.analytics.players import SeasonInput, build_dataset
 from app.analytics.teams import TeamInput, build_team_dataset
 from app.data.models import Fixture, LeagueSeason, PlayerSeason, Team, TeamMatch
 from app.running import link, sofa
-from app.running.store import WEEK, RunningStore
+from app.running.store import WEEK, WEEKLY_LIMIT, RunningStore
 from app.running.sync import MAX_FAILURES, sync
-from app.sync.autosync import FAIL_PREFIX, RUNNING_BACKOFF, RUNNING_BATCH, RUNNING_LAST, RUNNING_REST, AutoSync
+from app.sync.agenda import agenda
+from app.sync.autosync import FAIL_PREFIX, RUNNING_BACKOFF, RUNNING_BATCH, RUNNING_CATCH_UP, RUNNING_LAST, RUNNING_REST, AutoSync
 
 from .test_autosync import Proc, make
 
@@ -87,6 +88,18 @@ def test_the_weekly_limit_is_a_rolling_week_and_counts_every_read(store):
     assert rs.left() == 1 and rs.next_free() is None
 
 
+def test_there_is_no_weekly_number_only_where_every_match_was_chosen(store):
+    rs = RunningStore(store)
+    assert rs.limit() == WEEKLY_LIMIT == 20                                          # nobody chose anything: the careful number
+    store.kv_set("autosync:prefs", {"running": {"enabled": True}})
+    assert rs.limit() == 20                                                          # switching it on does not lift it
+    store.kv_set("autosync:prefs", {"running": {"enabled": True, "every": True}})
+    assert rs.limit() is None
+    for _ in range(25):
+        rs.note_read()
+    assert rs.left(rs.limit()) is None and rs.next_free(rs.limit()) is None          # None: no number, not "none left"
+
+
 # ------------------------------------------------------------------ one run
 
 
@@ -138,6 +151,31 @@ def test_the_weekly_limit_holds_across_runs_and_failed_reads_count(store):
     status = sync(rs, ["EPL"], 2026, reader=reader, limit=3, sleep=lambda _s: None, log=said.append)
     assert len(reader.calls) == calls and status["stopped"] == "the weekly limit is reached"   # not a single request once the week is used
     assert any("read already" in m for m in said)
+
+
+def test_without_a_weekly_number_a_run_goes_on_through_the_season_still_in_small_runs(store):
+    rs = RunningStore(store)
+    reader = FakeReader(n=60)
+    for _ in range(WEEKLY_LIMIT):
+        rs.note_read()                                                                 # a week's worth is read already
+    lineups = lambda: [c[1] for c in reader.calls if c[0] == "lineups"]  # noqa: E731
+    status = sync(rs, ["EPL"], 2026, reader=reader, limit=None, batch=5, sleep=lambda _s: None, log=lambda _m: None)
+    assert status["done"] == 5 and status["stopped"] is None and lineups() == [159, 158, 157, 156, 155]
+    sync(rs, ["EPL"], 2026, reader=reader, limit=None, sleep=lambda _s: None, log=lambda _m: None)
+    assert lineups()[5:] == list(range(154, 134, -1))                                  # no batch given: twenty, never the whole season in one go
+
+
+def test_a_refusal_ends_the_run_at_once_also_without_a_weekly_number(store):
+    rs = RunningStore(store)
+    reader = FakeReader(n=8)
+
+    def refused(event):
+        reader.calls.append(("lineups", event))
+        raise sofa.SofaUnavailable("Sofascore answered 403 (challenge)", status=403)
+
+    reader.lineups = refused
+    status = sync(rs, ["EPL"], 2026, reader=reader, limit=None, batch=5, sleep=lambda _s: None, log=lambda _m: None)
+    assert len([c for c in reader.calls if c[0] == "lineups"]) == 1 and "refused" in status["stopped"] and status["http_status"] == 403
 
 
 def test_a_run_stops_when_matches_keep_failing(store):
@@ -293,7 +331,7 @@ def test_the_running_reader_is_off_until_switched_on_runs_a_few_matches_then_res
         running = lambda: [c for c in spawned if "running" in c]  # noqa: E731
         try:
             await wb.auto.run_once()
-            assert running() == [] and wb.auto.prefs()["running"] == {"enabled": False}       # off by default: Sofascore's consent is needed
+            assert running() == [] and wb.auto.prefs()["running"] == {"enabled": False, "every": False}       # off by default: Sofascore's consent is needed
             wb.auto.set_prefs({"running": {"enabled": True}})
             result = await wb.auto.run_once()
             assert result["running_data"]["started"] and len(running()) == 1
@@ -330,6 +368,63 @@ def test_the_running_reader_is_off_until_switched_on_runs_a_few_matches_then_res
     asyncio.run(go())
 
 
+def test_every_match_lifts_the_weekly_number_reads_on_each_hour_and_still_waits_out_a_refusal(tmp_path, monkeypatch):
+    async def go():
+        wb, _provider = make(tmp_path)
+        spawned, code, now = [], [0], [1_800_000_000.0]
+
+        async def spawn(*cmd, **kw):
+            spawned.append(cmd)
+            return Proc(code=code[0])
+
+        wb.auto._spawn = spawn
+        wb.auto._clock = wb.running.rs.clock = lambda: now[0]
+        monkeypatch.setattr(AutoSync, "events_capability", staticmethod(lambda: {"available": True, "reason": None, "browser": "/bin/true"}))
+        running = lambda: [c for c in spawned if "running" in c]  # noqa: E731
+        cell = lambda: next(r for r in agenda(wb.auto)["leagues"] if r["league"] == "EPL")["sofascore"]  # noqa: E731
+
+        async def cycle():
+            await wb.auto.run_once()
+            await asyncio.gather(*wb.auto._reapers)
+
+        try:
+            for _ in range(WEEKLY_LIMIT):
+                wb.running.rs.note_read()
+            wb.auto.set_prefs({"running": {"enabled": True}})
+            await cycle()
+            state = wb.auto.running_state()
+            assert running() == [] and (state["weekly_limit"], state["left"]) == (20, 0) and cell()["state"] == "held" and "of" not in cell()
+
+            wb.auto.set_prefs({"running": {"every": True}})
+            assert wb.auto.prefs()["running"] == {"enabled": True, "every": True}               # one is changed without the other
+            state = wb.auto.running_state()
+            assert (state["weekly_limit"], state["left"], state["next_free"]) == (None, None, None) and state["next_at"] <= now[0]
+            assert cell()["state"] == "due" and cell()["of"] >= 1 and cell()["text"].endswith("read")     # how far, out of the matches played
+            assert "running data of up to 5 matches" in agenda(wb.auto)["update"]["brief"]
+            wb.running.rs.set_status(done=5)
+            await cycle()
+            assert len(running()) == 1
+            now[0] += RUNNING_CATCH_UP - 60
+            await cycle()
+            assert len(running()) == 1                                                             # it rests between two small runs...
+            now[0] += 61
+            code[0] = 1
+            await cycle()
+            assert len(running()) == 2 and RUNNING_CATCH_UP == 3600.0                             # ...for an hour, not eight
+            fail = wb.store.kv_get(FAIL_PREFIX + "running")
+            assert fail["next_try"] >= now[0] + RUNNING_BACKOFF                                    # a refusal is waited out as before
+            now[0] += RUNNING_CATCH_UP + 1
+            await cycle()
+            assert len(running()) == 2
+
+            wb.auto.set_prefs({"running": {"every": False}})
+            assert wb.auto.running_state()["left"] == 0                                            # and the number is back when it is chosen again
+        finally:
+            await wb.close()
+
+    asyncio.run(go())
+
+
 def test_the_command_never_reads_more_than_was_agreed(tmp_path, monkeypatch):
     import app.running.sync as running_sync
     from app.cli import main
@@ -343,3 +438,13 @@ def test_the_command_never_reads_more_than_was_agreed(tmp_path, monkeypatch):
     monkeypatch.setattr(running_sync, "sync", fake_sync)
     assert main(["running", "sync", "--data-dir", str(tmp_path), "--limit", "50", "--pause", "1", "--batch", "4"]) == 0
     assert seen["limit"] == 20 and seen["pause"] == 5.0 and seen["batch"] == 4 and seen["leagues"] == ["EPL", "Serie_A"]
+    assert main(["running", "sync", "--data-dir", str(tmp_path)]) == 0 and seen["limit"] == 20
+    from app.config import Settings
+    from app.data.store import Store
+
+    monkeypatch.setenv("PREM_DATA_DIR", str(tmp_path))
+    db = Store(Settings.from_env().db_path)
+    db.kv_set("autosync:prefs", {"running": {"enabled": True, "every": True}})                       # chosen on the Data page
+    db.close()
+    assert main(["running", "sync", "--data-dir", str(tmp_path)]) == 0 and seen["limit"] is None
+    assert main(["running", "sync", "--data-dir", str(tmp_path), "--limit", "50"]) == 0 and seen["limit"] == 50

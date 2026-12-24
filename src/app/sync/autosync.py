@@ -44,9 +44,8 @@ from app.events import ledger
 from app.events import matchlist as ML
 from app.events import raw as R
 from app.events.fetch import find_browser
-from app.sync.budget import CEILINGS, SETTABLE, SOURCE_NAMES, Budget, chosen_limits
+from app.sync.budget import CEILINGS, PREFS_KEY, SETTABLE, SOURCE_NAMES, Budget, chosen_limits
 from app.leagues import LEAGUES, current_season, named, season_label
-from app.running.store import WEEKLY_LIMIT as RUNNING_WEEKLY
 
 if TYPE_CHECKING:  # pragma: no cover
     from app.workbench import Workbench
@@ -54,7 +53,6 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger("prem.autosync")
 
 STATE_KEY = "autosync:state"
-PREFS_KEY = "autosync:prefs"
 FAIL_PREFIX = "autosync:fail:"
 EVENT_RUN_PREFIX = "autosync:events:"
 CYCLE_BUDGET = 300.0           # seconds of fetching per cycle before it yields
@@ -80,8 +78,9 @@ NOT_FOUND_TRIES = 3            # a fixture WhoScored's match list does not have 
 CLEARANCE = 15 * 60.0          # catching up does not start a run when a matchday read is due within this (a run takes about ten minutes)
 FOLLOWED_KEY = "autosync:followed"   # live matches someone opened: {"LEAGUE:SEASON:FIXTURE": followed until}
 TOO_NEW_FOR_PIP = sys.version_info >= (3, 15)   # soccerdata declares Python below 3.15: pip finds no version of it there (uv installs it all the same)
-RUNNING_BATCH = 5              # matches of running data read per run (Sofascore agreed to about 20 a week: small runs, spread out)
-RUNNING_REST = 8 * 3600.0      # after a run that read something, the next is not sooner than this
+RUNNING_BATCH = 5              # matches of running data read per run: small runs, spread out
+RUNNING_REST = 8 * 3600.0      # after a run that read something, the next is not sooner than this...
+RUNNING_CATCH_UP = 3600.0      # ...or than this where every match of the season was chosen: five an hour until none is missing
 RUNNING_IDLE = 24 * 3600.0     # after a run that found nothing new, the next is not sooner than this
 GOT_KEY = "autosync:got"         # {"understat"|"whoscored"|"sofascore": {"at", "text", "what"}}: what last arrived from each source
 RUNNING_LAST = "autosync:running:last"   # {"at": when the last run ended, "read": whether it read any match}
@@ -158,7 +157,9 @@ DEFAULT_PREFS: dict[str, Any] = {
     "seasons_back": 1,                         # previous seasons whose league data and match pages are kept complete
     # WhoScored: every match of "leagues", the fixtures and results of "results", nothing of any other. enabled None: on once event data has been used before
     "events": {"enabled": None, "leagues": list(LEAGUES), "results": [], "seasons_back": 0},
-    "running": {"enabled": False},             # Sofascore's running data: only for someone with Sofascore's consent, so off until switched on
+    # Sofascore's running data: only for someone with Sofascore's consent, so off until switched on. "every": all finished matches of the season
+    # instead of 20 a week, for someone whose consent covers that
+    "running": {"enabled": False, "every": False},
     "limits": dict.fromkeys(SETTABLE),         # most pages or matches fetched in the background per day, per source: None, no limit, unless someone sets one
 }
 
@@ -215,8 +216,8 @@ class AutoSync:
         merged["leagues"] = _chosen(patch.get("leagues"), current["leagues"])
         if isinstance(patch.get("events"), dict):
             merged["events"] = self._event_prefs(current["events"], patch["events"])
-        if isinstance(patch.get("running"), dict) and "enabled" in patch["running"]:
-            merged["running"] = {**current["running"], "enabled": bool(patch["running"]["enabled"])}
+        if isinstance(patch.get("running"), dict):
+            merged["running"] = {**current["running"], **{k: bool(v) for k, v in patch["running"].items() if k in DEFAULT_PREFS["running"] and v is not None}}
         if isinstance(patch.get("limits"), dict):
             limits = dict(current["limits"])
             for source, value in patch["limits"].items():
@@ -924,19 +925,20 @@ class AutoSync:
         fail = self.store.kv_get(FAIL_PREFIX + "running")
         if fail and fail.get("next_try", 0) > now:
             return fail["next_try"], "running data: trying again after a problem"
-        free = self.wb.running.rs.next_free(RUNNING_WEEKLY)
+        limit = self.wb.running.rs.limit()
+        free = self.wb.running.rs.next_free(limit)
         if free is not None and free > now:
-            return free, "running data: this week's 20 matches are read"
+            return free, f"running data: this week's {limit} matches are read"
         last = self.store.kv_get(RUNNING_LAST) or {}
-        at = float(last.get("at") or 0) + (RUNNING_REST if last.get("read") else RUNNING_IDLE)
-        return max(now, at), "the newest matches"
+        rest = RUNNING_IDLE if not last.get("read") else RUNNING_REST if limit else RUNNING_CATCH_UP
+        return max(now, float(last.get("at") or 0) + rest), "the newest matches" if limit else "the newest matches not read yet"
 
     def _running_wake(self, now: float) -> list[tuple[float, str]]:
         due = self._running_due(now)
         return [] if due is None else [due]
 
     async def _running(self, result: dict) -> None:
-        """Start the running-data reader when it is due: a few matches, then a long rest (Sofascore agreed to about 20 matches a week)."""
+        """Start the running-data reader when it is due: a few matches, then a rest. How many a week is allowed, the reader looks up itself."""
         due = self._running_due(self._clock())
         result["running_data"] = {"enabled": self.running_enabled(), "reading": self._run_alive(), "started": False}
         if due is None or due[0] > self._clock():
