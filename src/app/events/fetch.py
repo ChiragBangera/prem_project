@@ -11,6 +11,7 @@ Personal use only: this reads a public website through its pages, which its term
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import math
@@ -339,6 +340,7 @@ def read_targets(
                             elapsed=str(doc.get("elapsed") or ""), score=str(doc.get("score") or ""))
             if state == "final":
                 L.forget(events.store, league, season, gid)
+                _drop_download(events, reader, league, season, row)
             minute = doc.get("elapsed") or "in play"
             log(f"  {label}: full time, stored" if state == "final" else f"  {label}: read at {minute}, kept as provisional")
         if i < len(targets):
@@ -357,6 +359,13 @@ def read_results(events: EventStore, league: str, season: int, *, data_dir: Path
 def _page_path(reader, row: dict) -> Path:
     """Where soccerdata keeps the page it just read for a match."""
     return Path(reader.data_dir) / "events" / f"{row['league']}_{row['season']}" / f"{int(row['game_id'])}.json"
+
+
+def _drop_download(events: EventStore, reader, league: str, season: int, row: dict) -> None:
+    """Delete the file soccerdata wrote for a match the store now holds: about 1 MB each, and nothing reads it again."""
+    if events.raw.readable(league, season, int(row["game_id"])):
+        with contextlib.suppress(OSError):       # still open in another program: the updater clears it later
+            _page_path(reader, row).unlink(missing_ok=True)
 
 
 def sync_season(
@@ -380,10 +389,11 @@ def sync_season(
     done = failed = consecutive = 0
     streak: list[int] = []   # the matches of the current run of failures
     try:
+        before = set(events.match_ids(league, season))
         adopted = R.import_soccerdata_cache(events.store, data_dir, only=[(league, season)])  # pages a stopped run downloaded but never stored
         if adopted["imported"]:
             log(f"Adopted {adopted['imported']} match pages left in the download cache.")
-            for gid in events.match_ids(league, season):
+            for gid in sorted(set(events.match_ids(league, season)) - before):
                 events.derive(league, season, gid)
         reader = reader or make_reader(league, season, data_dir=data_dir, browser=browser, headless=headless)
         fresh = list_is_fresh(events.match_list(league, season), clock())
@@ -428,6 +438,7 @@ def sync_season(
                 if state == "final":
                     done += 1
                     L.forget(events.store, league, season, gid)
+                    _drop_download(events, reader, league, season, match)
                     log(f"  [{i}/{len(todo)}] {label}: stored")
                 else:   # WhoScored's list called it finished but its page does not yet: kept as provisional, read again later
                     log(f"  [{i}/{len(todo)}] {label}: not finished yet ({doc.get('elapsed') or 'in play'}), kept as provisional")

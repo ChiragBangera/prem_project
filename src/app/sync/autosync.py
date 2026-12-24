@@ -73,6 +73,7 @@ EVENT_RECHECK = 3 * 3600.0     # a season whose last run stored nothing new is n
 LIST_AGE = 12 * 3600.0         # WhoScored's match list (fixtures, results) is read again at least this often while the app is open
 LISTS_ONLY_AFTER = 36 * 3600.0 # a league whose Understat table is older than this gets its results from WhoScored's list, event data or not
 STOP_WAIT = 5.0                # seconds the event fetcher gets to stop cleanly when the app stops, before it is killed
+COPY_KEEP = 600.0              # a downloaded page younger than this may still be on its way into the store: it is not cleared yet
 LIVE_KEEP = 2 * 86400.0        # a provisional (half-time) page with no full-time read after this long is deleted
 FT_GIVE_UP = 4 * 3600.0        # full-time reads stop this long after kickoff; after that catching up takes care of it
 NOT_FOUND_TRIES = 3            # a fixture WhoScored's match list does not have is looked for this many times
@@ -398,7 +399,7 @@ class AutoSync:
             self.running = True
             started = self._clock()
             deadline = time.monotonic() + CYCLE_BUDGET
-            result: dict[str, Any] = {"started": started, "leagues": {}, "events": {}, "errors": [], "backlog": 0, "rebuilt": 0, "adopted": 0}
+            result: dict[str, Any] = {"started": started, "leagues": {}, "events": {}, "errors": [], "backlog": 0, "rebuilt": 0, "adopted": 0, "cleared": 0}
             try:
                 if self.settings.offline or self.settings.demo:
                     return {**result, "finished": self._clock(), "skipped": "offline or demo mode"}
@@ -418,16 +419,22 @@ class AutoSync:
                 self.store.kv_set(STATE_KEY, {"last": {**result, "finished": result.get("finished", self._clock())}, "log": list(self._log)})
 
     async def _housekeeping(self, result: dict) -> None:
-        """Adopt match pages the download cache holds but the store lacks, rebuild derived layers made by older code, and delete
-        provisional pages of matches that never got a full-time read."""
+        """Adopt match pages the download cache holds but the store lacks, delete the downloads the store has, rebuild derived layers made by
+        older code, and delete provisional pages of matches that never got a full-time read. While the event fetcher runs the download cache
+        is its own: it stores what it reads and clears up after itself."""
         try:
             dropped = await asyncio.to_thread(self.wb.events.raw.drop_old_live, self._clock() - LIVE_KEEP)
             if dropped:
                 self._note("info", f"deleted {dropped} half-time pages of matches that never got a full-time read")
-            adopted = await asyncio.to_thread(R.import_soccerdata_cache, self.store, self.settings.data_dir)
-            result["adopted"] = adopted["imported"]
-            if adopted["imported"]:
-                self._note("info", f"adopted {adopted['imported']} event pages from the download cache")
+            if not self._proc_alive():
+                adopted = await asyncio.to_thread(R.import_soccerdata_cache, self.store, self.settings.data_dir)
+                result["adopted"] = adopted["imported"]
+                if adopted["imported"]:
+                    self._note("info", f"adopted {adopted['imported']} event pages from the download cache")
+                cleared = await asyncio.to_thread(R.reclaim, self.store, self.settings.data_dir, older_than=time.time() - COPY_KEEP)
+                result["cleared"] = cleared["deleted"]
+                if cleared["deleted"]:
+                    self._note("info", f"deleted {cleared['deleted']} second cop{'y' if cleared['deleted'] == 1 else 'ies'} of stored matches ({cleared['bytes'] / 1e6:.0f} MB)")
             if await asyncio.to_thread(self.wb.events.pending_rebuild):
                 rebuilt = await asyncio.to_thread(self.wb.events.ensure_current)
                 result["rebuilt"] = rebuilt["rebuilt"]
@@ -622,6 +629,7 @@ class AutoSync:
         later: list[tuple[float, str]] = []
         for code, season, ls in self._event_seasons():
             games: dict[int, dict] | None = None
+            stored: set[int] = set()
             for f in ls.fixtures:
                 k = matchclock.kickoff(f)
                 if k is None or now >= k + FT_GIVE_UP or k > now + 2 * 86400:
@@ -629,7 +637,10 @@ class AutoSync:
                 note = ledger.matchday(self.store, code, season, f.id) or {}
                 if note.get("state") == "final" or int(note.get("not_found", 0)) >= NOT_FOUND_TRIES:
                     continue
-                games = self.wb.fill.rows_by_fixture(ls) if games is None else games
+                if games is None:
+                    games, stored = self.wb.fill.rows_by_fixture(ls), set(self.wb.events.match_ids(code, season))
+                if f.id in games and games[f.id]["game"] in stored:      # the catching-up run read it after the whistle: it is here for good
+                    continue
                 target = {"fixture": f.id, "kickoff": f.dt, "home": f.home, "away": f.away, **({"game": games[f.id]["game"]} if f.id in games else {})}
                 if now < k + matchclock.HT_READ_LAST and self._half_time_wanted(note) and self.followed(code, season, f):
                     at = k + matchclock.HT_READ if note.get("moment") != "ht" else float(note.get("at", 0)) + matchclock.HT_RETRY

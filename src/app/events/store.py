@@ -55,10 +55,12 @@ class EventStore:
         # the first match into a store that holds none: it, and every match added after it, is derived by this code, so say so
         # (otherwise the next start would take a store that was never out of date for one that needs rebuilding)
         first = self.store.kv_get(DERIVED_MARK) is None and not self.raw.seasons()
-        state = self.raw.put(league, season, game_id, doc, fetched_at=fetched_at)
+        state, changed = self.raw.keep(league, season, game_id, doc, fetched_at=fetched_at)
         if state != "final":
             return state
-        self.derive(league, season, game_id, doc)
+        key = _key(league, season, game_id)
+        if changed or any(self.store.meta(kind, key) is None for kind in (SV.SILVER_KIND, C.GOLD_KIND)):
+            self.derive(league, season, game_id, doc)
         if first:
             self.store.kv_set(DERIVED_MARK, self._derived_versions())
         return state
