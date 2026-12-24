@@ -1,9 +1,9 @@
 @echo off
 rem Prem Lab launcher for Windows: double-click it (or the shortcut that tools\make-windows-shortcut.ps1 puts on your Desktop) to start the app
-rem and open it in your browser. The app runs in this window: press Ctrl+C or close the window to stop it. If Prem Lab is already running on
-rem this port, this only opens it.
+rem and open it in your browser. The app runs in this window: press Ctrl+C or close the window to stop it. If Prem Lab is already running, this
+rem only opens it. When another program has the port, the app moves to the next free one by itself.
 rem
-rem   PREM_PORT=8011   another port (default 8010)        PREM_NO_OPEN=1   do not open a browser
+rem   PREM_PORT=8011   the port to start from (default 8010)        PREM_NO_OPEN=1   do not open a browser
 rem   anything after the file name goes to "prem serve", for example:  tools\prem-lab.bat --demo
 rem   PREM_NO_UPDATE=1 does not look for an update first
 
@@ -21,10 +21,10 @@ if not exist "pyproject.toml" (
 if not defined PREM_PORT set "PREM_PORT=8010"
 set "URL=http://127.0.0.1:%PREM_PORT%/"
 
-rem already running on this port? then just open it
-set "CODE="
-for /f %%c in ('curl.exe -s -o NUL -w "%%{http_code}" --max-time 2 "%URL%api/health" 2^>NUL') do set "CODE=%%c"
-if "%CODE%"=="200" (
+rem already running on this port? then just open it. What answers has to say it is well: other programs answer every address with a page
+set "RUNNING="
+curl.exe -s --max-time 2 "%URL%api/health" 2>NUL | findstr /r "status.:.ok.*version" >NUL && set "RUNNING=1"
+if defined RUNNING (
   echo Prem Lab is already running at %URL%
   if not defined PREM_NO_OPEN start "" "%URL%"
   exit /b 0
@@ -62,9 +62,11 @@ if not defined PREM (
 
 set "OPEN="
 if defined PREM_NO_OPEN set "OPEN=--no-open"
-echo Starting Prem Lab at %URL%  ^(press Ctrl+C or close this window to stop it^)
+echo Starting Prem Lab  ^(press Ctrl+C or close this window to stop it^)
 echo.
 %PREM% serve --port %PREM_PORT% %OPEN% %*
+rem 10: it runs already, on another port, and that one was opened
+if "%ERRORLEVEL%"=="10" exit /b 0
 echo.
 echo Prem Lab has stopped.
 pause

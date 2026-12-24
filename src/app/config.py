@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -65,6 +66,11 @@ class Settings:
     @property
     def db_path(self) -> Path:
         return self.data_dir / ("demo.sqlite" if self.demo else "prem.sqlite")
+
+    @property
+    def data_id(self) -> str:
+        """A short name for the database this copy runs on, so that a second start can tell it from another copy without being told its path."""
+        return hashlib.sha256(os.path.normcase(self.db_path.resolve()).encode()).hexdigest()[:12]
 
     @classmethod
     def from_env(cls) -> Settings:

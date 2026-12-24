@@ -92,7 +92,7 @@ A terminal window opens and stays open while the app runs; closing it, or pressi
 | What you see | What to do |
 | --- | --- |
 | `uv` is "not found" or "not recognized" | Open a **new** terminal after installing it. |
-| `Prem Lab could not start: port 8000 is probably in use` | Prem Lab may already be running: open `http://127.0.0.1:8000`. Otherwise use another port: `uv run prem serve --port 8001`. |
+| `Port 8000 is used by another program` | Nothing to do: Prem Lab runs on the next free port and opens there. The address is in its window. |
 | "Understat cannot be read right now" | Understat, the source of xG, does not answer. Press **Use WhoScored** (it switches it on for the league you are looking at): fixtures and results arrive within minutes, and players, passing and defending fill in match by match while the app is open. Only xG stays blank until Understat is back. |
 | Pages are empty, or something does not load | The data comes from public websites that can be slow or change. Run `uv run prem doctor`: it says which step failed. The app keeps what it already stored and tries again later. |
 | The browser did not open | Open the address the terminal printed, `http://127.0.0.1:8000/`. |
