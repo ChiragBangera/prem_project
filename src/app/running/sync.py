@@ -1,7 +1,8 @@
-"""One run of reading running data: the newest finished matches not stored yet, within the weekly limit, slowly.
+"""One run of reading running data: the newest finished matches not stored yet, within the weekly limit if there is one, slowly.
 
 Run by ``prem running sync`` (the background updater starts that as a separate process, as it does for event data). Newest matches come
-first, so each week's round arrives before any older match; whatever is left of the week's allowance then goes back through the season.
+first, so each week's round arrives before any older match; whatever is left of the week's allowance then goes back through the season. Without
+a weekly limit (every match was chosen on the Data page) it goes back run by run until none is missing, just as slowly.
 """
 
 from __future__ import annotations
@@ -14,22 +15,24 @@ from . import sofa
 from .store import WEEKLY_LIMIT, RunningStore
 
 MAX_PAGES = 15        # pages of the match list looked through per league in one run (30 matches each)
+RUN_MOST = 20         # matches in one run that was not given a number of its own
 MAX_FAILURES = 3      # matches in a row that fail before the run stops (the site or the connection, not the matches)
 
 
 def sync(
     rs: RunningStore, leagues: list[str], season: int, *, reader: sofa.Reader | None = None, browser: str | None = None, headless: bool = True,
-    limit: int = WEEKLY_LIMIT, batch: int | None = None, pause: float = sofa.PAUSE, sleep: Callable[[float], None] = time.sleep,
+    limit: int | None = WEEKLY_LIMIT, batch: int | None = None, pause: float = sofa.PAUSE, sleep: Callable[[float], None] = time.sleep,
     log: Callable[[str], None] = print, stop: Callable[[], str | None] | None = None,
 ) -> dict:
-    """Read up to the week's allowance of finished matches the store lacks (and at most ``batch`` of them in this run). Returns the run's
-    status (also kept in the store)."""
+    """Read up to the week's allowance of finished matches the store lacks (and at most ``batch`` of them in this run). ``limit=None``: no
+    weekly number, so a run stops at ``batch``, or at RUN_MOST where none is given. Returns the run's status (also kept in the store)."""
     leagues = [lg for lg in leagues if lg in sofa.TOURNAMENTS]
-    allowance = rs.left(limit) if batch is None else min(rs.left(limit), batch)
+    left = rs.left(limit)
+    allowance = min((n for n in (left, batch) if n is not None), default=RUN_MOST)
     rs.set_status(running=True, started=time.time(), finished=None, done=0, failed=0, total=0, last_error=None, http_status=None,
                   stopped=None, season=season, leagues=leagues)
     done = failed = 0
-    if rs.left(limit) <= 0:
+    if left == 0:
         when = rs.next_free(limit)
         log(f"This week's {limit} matches are read already" + (f"; the next one is allowed at {time.strftime('%a %H:%M', time.localtime(when))}." if when else "."))
         return rs.set_status(running=False, finished=time.time(), stopped="the weekly limit is reached")
@@ -67,7 +70,7 @@ def sync(
         streak = 0
         for i, (league, match) in enumerate(todo, start=1):
             reason = stop() if stop is not None else None
-            if reason is None and rs.left(limit) <= 0:
+            if reason is None and rs.left(limit) == 0:
                 reason = "the weekly limit is reached"
             if reason is not None:
                 log(f"Stopping before match {i} of {len(todo)}: {reason}.")

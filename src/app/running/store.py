@@ -7,16 +7,17 @@ of :data:`app.running.sofa.FIELDS`). A match Sofascore has no tracking for is ke
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, overload
 
 from app.data.store import Store
+from app.sync.budget import PREFS_KEY
 
 from .sofa import has_running
 
 KIND = "sofa_run"
 VERSION = 1
 WEEK = 7 * 86400.0
-WEEKLY_LIMIT = 20            # matches read a week: what Sofascore agreed to
+WEEKLY_LIMIT = 20            # matches read a week, unless every match was chosen on the Data page
 READS = "running:reads"      # timestamps of every match read in the last week (successful or not)
 STATUS = "running:status"
 SEASON_IDS = "running:season:"
@@ -64,14 +65,27 @@ class RunningStore:
         now = self.clock()
         return [t for t in self.store.kv_get(READS, []) or [] if now - t < WEEK]
 
-    def left(self, limit: int = WEEKLY_LIMIT) -> int:
-        return max(0, limit - len(self.reads()))
+    def limit(self) -> int | None:
+        """The matches that may be read in a week. None, no such number, where every finished match of the season was chosen on the Data page:
+        that is for whoever has Sofascore's consent to it, so everyone else keeps the number."""
+        chosen = (self.store.kv_get(PREFS_KEY) or {}).get("running") or {}
+        return None if chosen.get("every") else WEEKLY_LIMIT
+
+    @overload
+    def left(self, limit: int = ...) -> int: ...
+    @overload
+    def left(self, limit: int | None) -> int | None: ...
+    def left(self, limit: int | None = WEEKLY_LIMIT) -> int | None:
+        """How many more may be read now; None when there is no weekly number."""
+        return None if limit is None else max(0, limit - len(self.reads()))
 
     def note_read(self) -> None:
         self.store.kv_set(READS, [*self.reads(), self.clock()])
 
-    def next_free(self, limit: int = WEEKLY_LIMIT) -> float | None:
+    def next_free(self, limit: int | None = WEEKLY_LIMIT) -> float | None:
         """When the next read is allowed again, if the limit is used up now."""
+        if limit is None:
+            return None
         reads = sorted(self.reads())
         if len(reads) < limit:
             return None

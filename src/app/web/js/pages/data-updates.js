@@ -16,6 +16,7 @@ const SOURCES = [
 ];
 const UNDERSTAT_OPTIONS = [{ value: "on", label: "Keep up to date" }, { value: "off", label: "Off" }];
 const WHOSCORED_OPTIONS = [{ value: "full", label: "Every match" }, { value: "results", label: "Results only" }, { value: "off", label: "Off" }];
+const SOFASCORE_OPTIONS = [{ value: "20", label: "20 matches a week" }, { value: "every", label: "Every match this season" }];
 const seasonOptions = (counts) => counts.map((n) => ({ value: String(n), label: n === 0 ? "This season only" : n === 1 ? "This and last season" : `This and ${n} earlier seasons` }));
 const upper = (text) => (text ? text[0].toUpperCase() + text.slice(1) : text);
 const names = (agenda, codes) => {
@@ -95,7 +96,7 @@ function Status({ agenda }) {
 function Cell({ source, cell, control, still, overall }) {
   // Sofascore's few matches a week are read for both its leagues together: which one is at hand is not known, so the head alone says it reads
   const more = still ? { text: still, tone: "warn" } : source === "sofascore" && cell.state === "reading" ? null : second(cell, overall);
-  const far = source === "whoscored" && cell.choice === "full" && cell.of > 0;
+  const far = (source === "sofascore" || cell.choice === "full") && cell.of > 0;
   return html`<td data-source=${SOURCES.find((s) => s.key === source).name} class=${cls("small", cell.state === "none" && "is-none", cell.state === "off" && "is-off")}>
     <div class="choice-top">${control}${far ? html`<span class="choice-far"><${Progress} done=${cell.have} total=${cell.of} tone=${cell.have >= cell.of ? "done" : ""} /><span class="num">${cell.have.toLocaleString("en-GB")} of ${cell.of.toLocaleString("en-GB")}</span></span>` : cell.text ? html`<span>${cell.text}</span>` : null}</div>
     ${more ? html`<p class=${cls("xsmall", more.tone === "live" ? "upd-live" : more.tone === "warn" ? "choice-why" : "muted")}>${more.tone === "live" ? html`<i aria-hidden="true"></i>` : null}${upper(more.text)}</p>` : null}
@@ -105,7 +106,7 @@ function Cell({ source, cell, control, still, overall }) {
 /** The head of a column: the source, what it gives, its state over all leagues, and for WhoScored the brake. */
 function Head({ source, agenda, auto, busy, run }) {
   const overall = sourceState(agenda, source.key);
-  // Sofascore gives a few matches a week and is never complete: "up to date" would promise more than there is
+  // Sofascore's matches come a few at a time and seldom all: "up to date" would promise more than there is
   const b = source.key === "sofascore" && overall === "ok" ? { word: "On", tone: "good" } : badge({ state: overall }) || { word: "Off", tone: "outline" };
   const paused = Boolean(auto.events.control?.paused);
   const brake = source.key === "whoscored" && overall !== "off" && overall !== "unavailable" && !agenda.held;
@@ -157,7 +158,10 @@ export function Updates({ status, reload }) {
         <td data-source="WhoScored" class="small"><${Select} compact label="WhoScored seasons" value=${String(prefs.events.seasons_back)} options=${seasonOptions([0, 1, 2, MOST_SEASONS_BACK])} onChange=${(v) => save({ events: { seasons_back: Number(v) } })} />
           <p class="xsmall muted">For “Every match”. “Results only” is this season's. For personal use: the site's terms may not allow reading it.</p></td>
         <td data-source="Sofascore" class="small"><${Switch} checked=${Boolean(running?.enabled)} onChange=${(v) => save({ running: { enabled: v } })}>Read running data</${Switch}>
-          <p class="xsmall muted">${running ? `${running.reads_week} of ${running.weekly_limit} matches read this week` : "20 matches a week"}, newest first. Needs Sofascore's consent.</p></td>
+          ${running?.enabled ? html`<${Select} compact label="How many Sofascore matches" value=${prefs.running.every ? "every" : "20"} options=${SOFASCORE_OPTIONS} onChange=${(v) => save({ running: { every: v === "every" } })} />` : null}
+          <p class="xsmall muted">${!running?.enabled ? "20 matches a week, newest first. Needs Sofascore's consent."
+            : prefs.running.every ? "Newest first, a few an hour. Only if Sofascore agreed to every match."
+            : `${running.reads_week} of ${running.weekly_limit} matches read this week, newest first. Needs Sofascore's consent.`}</p></td>
       </tr></tfoot>
     </table>
   </${Card}>`;

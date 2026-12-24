@@ -191,9 +191,13 @@ class _Agenda:
         r = self.running
         if code not in TOURNAMENTS:
             return _cell("none", "none", "Not for this league")
-        tracked = next((lg["tracked"] for lg in r["leagues"] if lg["league"] == code), 0)
+        stored, tracked = next(((lg["stored"], lg["tracked"]) for lg in r["leagues"] if lg["league"] == code), (0, 0))
         have = _count(tracked, "match", "matches") if tracked else "No match stored"
         kept: dict[str, Any] = {"have": tracked}
+        if r["enabled"] and r["weekly_limit"] is None:           # every match was chosen: how far that is, out of the matches played
+            ls = self.wb.fill.cached(code, self.season)
+            of = max(self.auto._finished(ls) if ls else 0, stored)
+            have, kept = f"{stored:,} of {_count(of, 'match', 'matches')} read", {"have": stored, "of": of}
         if not r["enabled"]:
             return _cell("off", "off", f"{_count(tracked, 'match', 'matches')} kept" if tracked else "", **kept)
         if not self.cap["available"]:
@@ -202,10 +206,10 @@ class _Agenda:
             return _cell("on", "paused", have, why=self.held, **kept)
         if r["process"]:
             return _cell("on", "reading", have, **kept)
-        at, why = r["next_at"], "the newest matches"
+        at, why = r["next_at"], r["next_reason"]
         if r["failure"] and r["failure"].get("next_try", 0) > self.now:
             return _cell("on", "waiting", have, self._when(at), r["failure"]["error"], **kept)
-        if r["left"] <= 0:
+        if r["left"] == 0:
             return _cell("on", "held", have, self._when(at), f"This week's {r['weekly_limit']} matches are read", **kept)
         return _cell("on", "ok" if at and at > self.now else "due", have, self._when(at), why, **kept)
 
@@ -301,10 +305,11 @@ class _Agenda:
             if r["process"]:
                 will.append("Let the Sofascore run finish")
             elif r["next_at"] is not None and r["next_at"] <= self.now:
+                most = r["batch"] if r["left"] is None else min(r["batch"], r["left"])
                 seconds += 60
-                will.append(f"Read up to {min(r['batch'], r['left'])} matches' running data from Sofascore")
-                brief.append(f"running data of up to {_count(min(r['batch'], r['left']), 'match', 'matches')}")
-            elif r["left"] <= 0:
+                will.append(f"Read up to {most} matches' running data from Sofascore")
+                brief.append(f"running data of up to {_count(most, 'match', 'matches')}")
+            elif r["left"] == 0:
                 wont.append(f"Sofascore: this week's {r['weekly_limit']} matches are read")
             elif r["failure"]:
                 wont.append("Sofascore: it refused the last read, and that wait is not cut short")

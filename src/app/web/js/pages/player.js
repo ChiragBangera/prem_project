@@ -245,7 +245,7 @@ function PlayerRunning({ d, league, season }) {
       <${Stat} label="Top speed" value=${top ? `${nf(top.value, 1)} km/h` : "–"} sub=${ranked(top)} title="The fastest of his tracked matches: more matches can only raise it." />
     </div>
     <p class="xsmall muted">${plural(ms.length, "tracked match", "tracked matches")}, ${int(r.minutes)} minutes, ${nf(total, 1)} km in all.${r.goalkeeper ? " Goalkeepers are not ranked on running." : ` Ranked among the ${r.pool_n} ${peers} with at least ${r.pool_minutes} tracked minutes${r.in_pool ? "" : `; he has fewer, so his rankings are pulled toward the average`}.`}</p>
-    <${Card} flush title="Running in each match" sub="From Sofascore's tracking, one row per match. A match it did not track, or one not read yet, is not listed: running data is read for at most about 20 matches a week, newest first.">
+    <${Card} flush title="Running in each match" sub="From Sofascore's tracking, one row per match. A match it did not track, or one not read yet, is not listed: running data is read a few matches at a time, newest first.">
       <${DataTable} columns=${cols} rows=${ms} rowKey=${(m) => m.i} initialSort=${{ key: "date", dir: "desc" }} dense caption="Running in each tracked match" onRowClick=${(m) => navigate(`/match/${m.match_id}`, { league, season, view: "running" })} />
     </${Card}>
     <p class="xsmall muted">${r.credit}. The speed bands (running, high speed, sprinting) are Sofascore's own.</p>

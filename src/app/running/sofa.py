@@ -1,8 +1,9 @@
 """Reading Sofascore: its match list and each finished match's running numbers.
 
-Sofascore agreed (November 2026) to this app reading the distance its line-ups show, for personal use, at most about 20 matches a week,
-with a pause of several seconds between requests and no live polling. Everything here keeps to that: a match is read once, after the
-final whistle, and :mod:`app.running.store` counts every read against the weekly limit.
+Its terms need its consent for this, so nothing is read until whoever has that consent switches it on. The app's owner was given it for the
+distance its line-ups show, for personal use, with a pause of several seconds between requests and no live polling: in November 2026 for
+about 20 matches a week, in December 2026 for every finished match of the season. The first is what everyone gets, the second a choice on
+the Data page (:meth:`app.running.store.RunningStore.limit`). A match is read once, after the final whistle.
 
 Sofascore answers only a browser, so the reader opens one ordinary Chrome-family browser (no undetected mode, no patched driver) on
 the site and asks for the same JSON the site's own pages ask for, from inside that page (``fetch``). Only the running numbers are kept

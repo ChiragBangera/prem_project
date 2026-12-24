@@ -30,7 +30,7 @@ export function RunningSection({ run, f, scope }) {
   if (!run?.available) {
     const text = run?.reason === "not_tracked" ? "Sofascore has no tracking for this match, so there are no running numbers for it."
       : run?.reason === "league" ? "Running data is read only for the Premier League and Serie A."
-      : "No running data is stored for this match. It is read from Sofascore after the final whistle, at most about 20 matches a week, newest first, and only where you have Sofascore's consent (see the Data page).";
+      : "No running data is stored for this match. It is read from Sofascore after the final whistle, newest matches first and a few at a time, and only where you have Sofascore's consent (see the Data page).";
     return html`<${Card} title="Running"><p class="small muted">${text}</p></${Card}>`;
   }
   const h = run.home.total, a = run.away.total;

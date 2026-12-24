@@ -185,7 +185,7 @@ TEAM_METRICS: tuple[Metric, ...] = (
 
     # ------------------------------------------------------------------ running (Sofascore's tracking)
     counter("run_played", "Matches tracked", "Tracked", "running", hib=None, formula="Stored matches in which Sofascore tracked every player of the side", inputs=("r_matches",), num="r_matches", **RUN,
-            what="The matches behind the side's running numbers.", read="Running data is read for at most about 20 matches a week, newest first, so it covers recent matches."),
+            what="The matches behind the side's running numbers.", read="Running data is read a few matches at a time, newest first, so it may cover only the recent ones."),
     pg("km_pg", "Distance per match", "km/g", "running", "r_km", per="r_matches", decimals=1, hib=None, src=RUN, formula="kilometres covered by all its players ÷ matches tracked", inputs=("r_km", "r_matches"),
        what="How far the whole side ran in a match, substitutes included.", read="Usually 105 to 120 km. Work rate, not quality: a side that keeps the ball runs less."),
     pg("hsr_pg", "High-speed running per match", "HSR/g", "running", "r_hsr_km", per="r_matches", decimals=1, hib=None, src=RUN, formula="kilometres Sofascore counts as high-speed running ÷ matches tracked",
