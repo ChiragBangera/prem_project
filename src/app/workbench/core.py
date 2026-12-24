@@ -36,7 +36,7 @@ from app.events.store import DERIVED_MARK, STATUS_PREFIX, EventStore
 from app.jobs import JobManager
 from app.leagues import DEFAULT_LEAGUE, LEAGUES, available_seasons, current_season, season_label
 from app.metrics.catalog import build_catalog
-from app.sync.autosync import AutoSync
+from app.sync.autosync import COPY_KEEP, AutoSync
 from app.sync.demofeed import DemoEventFeed
 from app.workbench.ages import Ages
 from app.workbench.datasets import Datasets
@@ -149,6 +149,7 @@ class Workbench:
         try:
             self.store.kv_set("boot:state", {"stage": "importing", "at": time.time()})
             adopted = await asyncio.to_thread(R.import_soccerdata_cache, self.store, self.settings.data_dir)
+            await asyncio.to_thread(R.reclaim, self.store, self.settings.data_dir, older_than=time.time() - COPY_KEEP)      # a match is kept once
             await asyncio.to_thread(ML.import_files, self.store, self.settings.data_dir)
             pending = await asyncio.to_thread(self.events.pending_rebuild)
             if pending:
