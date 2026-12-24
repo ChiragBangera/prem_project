@@ -340,6 +340,7 @@ kbd { font: 600 var(--fs-2xs) var(--font); border: 1px solid var(--line-2); bord
 .search-trigger { display: inline-flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px 0 12px; min-width: 240px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--surface); color: var(--ink-3); font-size: var(--fs-sm); }
 .search-trigger:hover { border-color: var(--ink-3); }
 .search-trigger kbd { margin-left: auto; }
+@media (max-width: 960px) { .search-trigger { min-width: 0; } .search-trigger span, .search-trigger kbd { display: none; } }   /* the bar would be wider than the window */
 
 /* ============ pitch ============ */
 .pitch line, .pitch rect, .pitch path, .pitch circle { vector-effect: non-scaling-stroke; }
@@ -372,8 +373,6 @@ kbd { font: 600 var(--fs-2xs) var(--font); border: 1px solid var(--line-2); bord
 .bar-inline > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 3px; }
 
 @media (max-width: 860px) {
-  .search-trigger { min-width: 0; }
-  .search-trigger span, .search-trigger kbd { display: none; }
   .pbar { grid-template-columns: minmax(84px, 118px) minmax(0, 1fr) 26px 46px; gap: 8px; }
 }
 
