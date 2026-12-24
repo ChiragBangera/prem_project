@@ -13,12 +13,18 @@ import threading
 from .models import Fixture, LeagueSeason, MatchPage
 from .repository import Repository
 
+TWICE_KEY = "matches:twice"
+
 
 class MatchBook:
     def __init__(self, repo: Repository):
         self.repo = repo
         self._lock = threading.Lock()
         self._memo: dict[tuple[str, int], tuple[tuple, dict[int, MatchPage]]] = {}
+        self._looked = threading.Lock()
+        self._seen: dict[str, float] = {}          # match page -> the reading of it that was looked at for repeats
+        self._twice: set[int] | None = None
+        self._upto = 0.0
 
     def _version(self, ls: LeagueSeason) -> tuple:
         stamps = []
@@ -62,3 +68,25 @@ class MatchBook:
     def fixtures_with_pages(self, ls: LeagueSeason) -> list[tuple[Fixture, MatchPage]]:
         pages = self.pages(ls)
         return [(f, pages[f.id]) for f in ls.fixtures if f.id in pages]
+
+    def twice(self) -> set[int]:
+        """The stored matches Understat has published twice (see :mod:`app.data.repeats`). Each page is looked at once, however often this is
+        asked: what was found is kept in the store, with how far the look got. Blocking."""
+        store = self.repo.store
+        with self._looked:
+            found = self._twice
+            if found is None:
+                saved = store.kv_get(TWICE_KEY) or {}
+                found = self._twice = {int(i) for i in saved.get("matches", [])}
+                self._upto = float(saved.get("upto", 0.0))
+            fresh = [(key, at) for key, at, _complete in store.keys("match") if at >= self._upto and self._seen.get(key) != at]
+            if not fresh:
+                return set(found)
+            for key, at in fresh:
+                page = self.repo.cached_match(int(key))
+                (found.add if page is not None and page.repeated else found.discard)(int(key))
+                self._seen[key] = at
+            self._upto = max(at for _key, at in fresh)
+            self._seen = {key: at for key, at in self._seen.items() if at >= self._upto}      # older ones are behind the mark
+            store.kv_set(TWICE_KEY, {"matches": sorted(found), "upto": self._upto})
+            return set(found)

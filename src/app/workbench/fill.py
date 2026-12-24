@@ -34,6 +34,7 @@ from app.analytics.live_page import live_match_page
 from app.data.models import Fixture, LeagueSeason, MatchPage, PlayerSeason, Team, TeamMatch
 from app.data.normalize import number_rounds
 from app.data.people import plays_for
+from app.data.repeats import counted_once
 from app.events import matchlist as ML
 from app.events import schema as ES
 from app.workbench.part import Part
@@ -50,6 +51,8 @@ FAMILY = {"GK": "GK", "DEF": "D", "MID": "M", "ATT": "F"}   # a role group -> th
 class Fill(Part):
     def __init__(self, wb: Workbench) -> None:
         super().__init__(wb)
+        self._twice: tuple[int, set[int]] | None = None
+        self._once: dict[tuple[str, int], tuple[Any, LeagueSeason, LeagueSeason]] = {}
         self._base: dict[tuple[str, int], tuple[Any, LeagueSeason | None]] = {}
         self._full: dict[tuple[str, int], tuple[Any, LeagueSeason]] = {}
         self._rows: dict[tuple[str, int], tuple[Any, dict[int, dict]]] = {}
@@ -95,9 +98,30 @@ class Fill(Part):
         self._rows[key] = (version, out)
         return out
 
+    def once(self, ls: LeagueSeason) -> LeagueSeason:
+        """The season with a match Understat published twice counted once (see :mod:`app.data.repeats`). The same object when there is none."""
+        epoch = self.repo.epochs.get("match", 0)
+        if self._twice is None or self._twice[0] != epoch:
+            self._twice = (epoch, self.matchbook.twice())
+        mine = [f.id for f in ls.fixtures if f.played and f.id in self._twice[1]]
+        if not mine:
+            return ls
+        key, version = (ls.league, ls.season), (self.repo.version("league", f"{ls.league}:{ls.season}"), epoch)
+        hit = self._once.get(key)
+        if hit is not None and hit[0] == version and hit[1] is ls:
+            return hit[2]
+        out = counted_once(ls, [p for p in map(self.repo.cached_match, mine) if p is not None])
+        if out is not ls:
+            self._once[key] = (version, ls, out)
+        return out
+
     def settle(self, ls: LeagueSeason) -> LeagueSeason:
-        """The season with every fixture Understat has not published at the kickoff WhoScored lists. The same object when nothing moved."""
-        if ls.standin or ls.base is not None or self.settings.demo or not ls.upcoming:
+        """The season as every page starts from it: a match Understat published twice counted once, and every fixture it has not published at the
+        kickoff WhoScored lists. The same object when there is nothing to put right."""
+        if ls.standin or ls.base is not None or self.settings.demo:
+            return ls
+        ls = self.once(ls)
+        if not ls.upcoming:
             return ls
         key, version = (ls.league, ls.season), (*self._version(ls.league, ls.season), id(ls))
         hit = self._base.get(key)
