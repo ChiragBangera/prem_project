@@ -459,7 +459,7 @@ def sync_season(
             except Exception as exc:  # noqa: BLE001 - one bad match must not stop the run (it is counted and logged below); a wall of them means we are blocked
                 failed, consecutive = failed + 1, consecutive + 1
                 events.set_status(league, season, last_error=f"{label}: {str(exc)[:160]}")
-                L.note_failure(events.store, league, season, gid, label=label, date=str(match.get("date") or "")[:10] or None, error=str(exc), now=clock())
+                L.note_failure(events.store, league, season, gid, label=label, date=str(match.get("date") or "")[:10] or None, error=str(exc), now=clock(), asked=asked)
                 log(f"  [{i}/{len(todo)}] {label}: FAILED ({str(exc)[:100]})")
                 streak.append(gid)
                 if consecutive >= max_failures:

@@ -368,7 +368,7 @@ class _Agenda:
 
         def lacks(code: str, season: int) -> bool:
             row = self.plan.get((code, season))
-            if code in chosen["leagues"] and (row is None or row.get("events_left")):
+            if code in chosen["leagues"] and (row.get("events_left") if row else self.auto._list_wanted(code, season)):
                 return True
             return season == self.season and matchlist.stamp(self.store, code, season) + LIST_AGE <= self.now
 

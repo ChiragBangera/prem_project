@@ -76,6 +76,7 @@ LIVE_KEEP = 2 * 86400.0        # a provisional (half-time) page with no full-tim
 FT_GIVE_UP = 4 * 3600.0        # full-time reads stop this long after kickoff; after that catching up takes care of it
 NOT_FOUND_TRIES = 3            # a fixture WhoScored's match list does not have is looked for this many times
 CLEARANCE = 15 * 60.0          # catching up does not start a run when a matchday read is due within this (a run takes about ten minutes)
+MATCHDAY_HOLD = 15 * 60.0      # a match that has just ended waits out a failed run too, but at most this long
 FOLLOWED_KEY = "autosync:followed"   # live matches someone opened: {"LEAGUE:SEASON:FIXTURE": followed until}
 TOO_NEW_FOR_PIP = sys.version_info >= (3, 15)   # soccerdata declares Python below 3.15: pip finds no version of it there (uv installs it all the same)
 RUNNING_BATCH = 5              # matches of running data read per run: small runs, spread out
@@ -705,7 +706,8 @@ class AutoSync:
         """The matchday reads due now, by league season (half-time reads first), and when the next ones fall due (with why).
 
         Every match of the event leagues is read at its 90th minute of play (kickoff + 105 minutes), and again every three minutes while
-        its page still says it is in play (every ten after two and a half hours), for up to four hours after kickoff. A followed match (a favourite team's,
+        its page still says it is in play (every ten after two and a half hours), for up to four hours after kickoff. After a run that failed
+        the next waits as any other does, but at most ``MATCHDAY_HOLD``. A followed match (a favourite team's,
         or one someone opened while it is being played) is also read during the half-time break."""
         due: dict[tuple[str, int], list[dict]] = {}
         later: list[tuple[float, str]] = []
@@ -740,6 +742,12 @@ class AutoSync:
                     later.append((float(note["at"]) + retry, f"full-time event data of {f.home} v {f.away}, again"))
                     continue
                 due.setdefault((code, season), []).append({**target, "moment": "ft"})
+        for code, season in list(due):
+            fail = self.store.kv_get(FAIL_PREFIX + f"events:{code}:{season}") or {}
+            until = min(float(fail.get("next_try", 0)), float(fail.get("at", 0)) + MATCHDAY_HOLD)
+            if until > now:                              # the site refused, or the browser would not start: not again at once
+                del due[(code, season)]
+                later.append((until, f"the matches of {pretty(code, season)} that have just finished, asked again after a problem"))
         first = sorted(due.items(), key=lambda item: not any(t["moment"] == "ht" for t in item[1]))   # the break is short: half time goes first
         return dict(first), later
 
@@ -751,6 +759,11 @@ class AutoSync:
         now = self._clock()
         by_clock = sum(1 for f in ls.fixtures if (k := matchclock.kickoff(f)) is not None and k + FT_GIVE_UP < now)
         return max(ls.n_played, by_clock, ls.n_played + len(self.wb.fill.results(ls)))
+
+    def _list_wanted(self, code: str, season: int) -> bool:
+        """Whether a season nothing is known of is WhoScored's to begin: this season always, an earlier one only when Understat, which has it in one
+        request, cannot give it or is not asked for it."""
+        return season == current_season(self.wb.today) or (code, season) not in self.tracked() or self._in_backoff(f"{code}:{season}")
 
     def _backfill(self) -> list[tuple[str, int, int, float]]:
         """League seasons with finished matches whose event data is still missing, in the order they are fetched:
@@ -771,7 +784,7 @@ class AutoSync:
                 played = self.wb.fill.cached(code, season)
                 last = self._last_look(EVENT_RUN_PREFIX, f"{code}:{season}")
                 if played is None:
-                    if back == 0 or self._in_backoff(f"{code}:{season}"):    # an earlier season is only worth WhoScored's list when Understat cannot give it
+                    if self._list_wanted(code, season):
                         out.append((code, season, 0, last.get("at", 0) + EVENT_RECHECK if last else 0.0))
                     continue
                 stored = len(self.wb.events.match_ids(code, season))
@@ -825,7 +838,8 @@ class AutoSync:
         if lists and self.budget.left("whoscored") > 0:
             found.append((max(now, min(lists), rested), "fixtures and results"))
         elif lists and not waiting:
-            found.append((next_midnight(now), "the daily limit you set is used up until then"))
+            free = next_midnight(now)
+            found.append((free, "the daily limit you set is used up until then") if min(lists) < free else (min(lists), "fixtures and results"))
         # held for a matchday read: that read wakes the updater, and its end wakes it again
         return [*later, *(x for x in found[len(later):] if not any(t - x[0] < CLEARANCE for t, _why in later))]
 

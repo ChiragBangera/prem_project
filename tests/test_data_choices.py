@@ -13,7 +13,7 @@ from app.events import matchlist as ML
 from app.jobs import JobManager
 from app.leagues import LEAGUES
 from app.sync.agenda import agenda
-from app.sync.autosync import BACKOFF_BASE, EVENT_REST, EVENT_RUN_PREFIX, FAIL_PREFIX, LIST_AGE, LIST_RUN_PREFIX, AutoSync
+from app.sync.autosync import BACKOFF_BASE, EVENT_REST, EVENT_RUN_PREFIX, FAIL_PREFIX, LIST_AGE, LIST_RUN_PREFIX, MATCHDAY_HOLD, AutoSync, next_midnight
 
 from .conftest import raw_league
 from .test_autosync import Proc, make, run
@@ -709,5 +709,60 @@ def test_a_match_that_failed_by_itself_is_not_called_one_the_site_lacks(tmp_path
         ledger.note_failure(wb.store, "EPL", SEASON, 7, label="Reds v Blues", date=None, error="no events returned", now=now[0])
         cell = cells(agenda(wb.auto), "whoscored")["EPL"]
         assert cell["state"] == "held" and "Reds v Blues" in cell["why"] and "had none" not in cell["why"]
+
+    going(body)
+
+
+def test_a_full_time_read_the_site_refuses_is_spaced_out_and_a_person_need_not_wait(tmp_path, monkeypatch):
+    """It was started again the moment it had failed, one browser after another, until four hours after the kickoff."""
+    async def body(wbs):
+        wb, _provider, spawned, now = app(tmp_path, monkeypatch, proc=lambda: Proc(code=2), **only_epl())
+        wbs.append(wb)
+        await wb.auto.run_once()
+        await asyncio.gather(*wb.auto._reapers)
+        wb.store.kv_delete(f"{FAIL_PREFIX}events:EPL:{SEASON}")
+        spawned.clear()
+        now[0] = max(k for f in wb.fill.cached("EPL", SEASON).fixtures if (k := matchclock.kickoff(f)) is not None) + matchclock.FT_READ + 60
+        reads = lambda: len([c for c in spawned if "--targets" in c])      # noqa: E731
+        await cycle(wb, spawned)
+        assert reads() == 1
+        for _ in range(5):
+            await cycle(wb, spawned)
+        assert reads() == 1 and min(at for at, _why in wb.auto._events_wake(now[0])) > now[0] + 60
+        wb.auto.run_now()
+        await cycle(wb, spawned)
+        assert reads() == 2
+        for _ in range(6):
+            now[0] += MATCHDAY_HOLD + 1
+            await cycle(wb, spawned)
+        assert reads() == 8                                                                       # never further apart than that: the match has just ended
+
+    going(body)
+
+
+def test_an_earlier_season_is_whoscoreds_to_read_when_understat_is_off(tmp_path, monkeypatch):
+    async def body(wbs):
+        chosen = only_epl()
+        chosen["events"]["seasons_back"] = 1
+        chosen["leagues"] = ["Serie_A"]
+        wb, _provider, spawned, now = app(tmp_path, monkeypatch, **chosen, seasons_back=1)
+        wbs.append(wb)
+        for _ in range(4):
+            await cycle(wb, spawned)
+            now[0] += EVENT_REST + 1
+        assert str(SEASON - 1) in {c[c.index("--seasons") + 1] for c in spawned if "events" in c}
+
+    going(body)
+
+
+def test_a_used_up_limit_is_not_blamed_for_a_list_that_is_not_due_yet(tmp_path, monkeypatch):
+    async def body(wbs):
+        wb, _provider, _spawned, now = app(tmp_path, monkeypatch, **only_epl("results"))
+        wbs.append(wb)
+        assert wb.events.put_list("EPL", SEASON, listed(raw_league(), done=2), fetched_at=now[0])
+        now[0] = next_midnight(now[0]) - 3600
+        wb.events.put_list("EPL", SEASON, listed(raw_league(), done=2), fetched_at=now[0])
+        monkeypatch.setattr(wb.auto.budget, "left", lambda source: 0 if source == "whoscored" else 1000)
+        assert wb.auto._events_wake(now[0])[-1] == (now[0] + LIST_AGE, "fixtures and results")
 
     going(body)
