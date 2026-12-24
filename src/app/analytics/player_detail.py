@@ -6,7 +6,7 @@ import math
 from datetime import date
 from collections.abc import Sequence
 
-from app.data.models import CareerSeason, PlayerPage, Shot
+from app.data.models import CareerSeason, PlayerPage, PlayerSeason, Shot
 from app.stats import per90, safe_div, shot_luck
 
 from app.metrics.player import GROUPS, PLAYER_METRICS, PROFILE, PROFILE_FULL
@@ -179,28 +179,53 @@ def _age_on(dob: str | None, day: date) -> int | None:
     return day.year - born.year - ((day.month, day.day) < (born.month, born.day))
 
 
+def career_seasons(own: Sequence[CareerSeason], tables: Sequence[PlayerSeason]) -> list[CareerSeason]:
+    """His seasons, oldest first: those of his own Understat page, and his line in the league tables wherever a table has more of his games
+    (his page was read earlier in the season, or was never read at all). A table's line stands for all his clubs in that league."""
+    kept, added = list(own), []
+    for p in tables:
+        his = [c for c in kept if c.season == p.season and c.team in p.teams]
+        # a match Understat lists twice may have been taken off one of the two and not off the other: they are compared as they were published
+        if sum(c.games + c.repeated for c in his) >= p.games + p.repeated:
+            continue
+        kept = [c for c in kept if not any(c is h for h in his)]
+        added.append(CareerSeason(
+            season=p.season, team=p.team, position=p.position, games=p.games, minutes=p.minutes, goals=p.goals, npg=p.npg, assists=p.assists, shots=p.shots,
+            key_passes=p.key_passes, yellow=p.yellow, red=p.red, xg=p.xg, npxg=p.npxg, xa=p.xa, xgchain=p.xgchain, xgbuildup=p.xgbuildup, window=p.window,
+        ))
+    return sorted([*kept, *added], key=lambda c: c.season)
+
+
 def career_rows(career: Sequence[CareerSeason], dob: str | None = None) -> list[dict]:
+    """The Seasons table. Counts and their rates cover every game; the xG numbers are set against the games that have xG, and are blank without any."""
     rows = []
     for c in career:
+        seen = c.window or {"games": c.games, "minutes": c.minutes, "goals": c.goals}
+        known = c.window is None or c.window["minutes"] > 0
+
+        def num(value: float, digits: int, known=known) -> float | None:
+            return round(value, digits) if known else None
+
         rows.append(
             {
                 "season": c.season, "team": c.team, "position": c.position, "age": _age_on(dob, date(c.season + 1, 1, 1)),
                 "games": c.games, "minutes": c.minutes, "goals": c.goals, "npg": c.npg, "assists": c.assists,
-                "xg": round(c.xg, 2), "npxg": round(c.npxg, 2), "xa": round(c.xa, 2), "shots": c.shots,
-                "npxg90": round(per90(c.npxg, c.minutes), 3), "xa90": round(per90(c.xa, c.minutes), 3),
+                "xg": num(c.xg, 2), "npxg": num(c.npxg, 2), "xa": num(c.xa, 2), "shots": c.shots, "xg_games": seen["games"], "xg_minutes": seen["minutes"],
+                "npxg90": num(per90(c.npxg, seen["minutes"]), 3), "xa90": num(per90(c.xa, seen["minutes"]), 3),
                 "kp90": round(per90(c.key_passes, c.minutes), 3), "shots90": round(per90(c.shots, c.minutes), 3),
-                "xgchain90": round(per90(c.xgchain, c.minutes), 3), "xgbuildup90": round(per90(c.xgbuildup, c.minutes), 3),
-                "goals90": round(per90(c.goals, c.minutes), 3), "g_xg": round(c.goals - c.xg, 2),
-                "contrib90": round(per90(c.npxg + c.xa, c.minutes), 3),
+                "xgchain90": num(per90(c.xgchain, seen["minutes"]), 3), "xgbuildup90": num(per90(c.xgbuildup, seen["minutes"]), 3),
+                "goals90": round(per90(c.goals, c.minutes), 3), "g_xg": num(seen["goals"] - c.xg, 2),
+                "contrib90": num(per90(c.npxg + c.xa, seen["minutes"]), 3),
             }
         )
     return rows
 
 
 def player_detail(row: dict, page: PlayerPage | None, seasons: Sequence[int], team_context: dict | None = None, pools: dict | None = None,
-                  stored: Sequence[Shot] = ()) -> dict:
+                  stored: Sequence[Shot] = (), tables: Sequence[PlayerSeason] = ()) -> dict:
     """``stored`` are his shots from the season's stored match pages: they fill in for the matches his own Understat page does not have (all of them
-    when that page could not be read). The finishing numbers rest on the shots that have xG."""
+    when that page could not be read). The finishing numbers rest on the shots that have xG. ``tables`` are his lines in the league tables, which
+    do the same for his seasons."""
     shots = [s for s in (page.shots if page else []) if not seasons or s.season in seasons]
     have = {s.match_id for s in shots}
     shots = shots + sorted((s for s in stored if s.match_id not in have), key=lambda s: (s.date, s.match_id, s.minute))
@@ -218,7 +243,8 @@ def player_detail(row: dict, page: PlayerPage | None, seasons: Sequence[int], te
         "totals": {k: row[k] for k in ("goals", "npg", "assists", "shots", "kp", "yellow", "red", "xg", "npxg", "xa", "xgchain", "xgbuildup", "g_xg", "a_xa", "g_xg_z")},
         "finishing": finishing(rated) if rated else None,
         "shots": shot_rows(shots),
-        "career": career_rows(page.career, row.get("dob")) if page else [],
+        "career": career_rows(career_seasons(page.career if page else [], tables), row.get("dob")),
+        "career_own": page is not None,      # False: his seasons are only the ones whose league table is stored
         "team_context": team_context,
         "positions_minutes": page.positions_minutes if page else {},
     }

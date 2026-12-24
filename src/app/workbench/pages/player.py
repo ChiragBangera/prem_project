@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from functools import partial
 
 from app.analytics.player_detail import player_detail
 from app.analytics.player_trend import build_trend, role_reference
@@ -12,11 +14,22 @@ from app.errors import AppError, DataUnavailable, NotFound
 from app.events import maps as event_maps
 from app.insights.core import dicts, rank
 from app.analytics.metrics import GROUP_LABELS
+from app.data.models import LeagueSeason, PlayerSeason
+from app.events import matchlist as ML
 from app.insights.player import player_insights
-from app.leagues import DEFAULT_LEAGUE, FIRST_SEASON, LEAGUES, season_label
+from app.leagues import DEFAULT_LEAGUE, FIRST_SEASON, LEAGUES, current_season, fold, season_label
 from app.workbench.fill import OFFSET
 from app.workbench.pages.mapdata import map_payload, xg_reader
 from app.workbench.part import Part
+
+
+def _lines_by_player(keys: list[tuple[str, int]], load: Callable[[str, int], LeagueSeason | None]) -> dict[int, list[PlayerSeason]]:
+    out: dict[int, list[PlayerSeason]] = {}
+    for key in keys:
+        ls = load(*key)
+        for p in ls.players if ls is not None else ():
+            out.setdefault(p.id, []).append(p)
+    return out
 
 
 class PlayerPage(Part):
@@ -51,7 +64,7 @@ class PlayerPage(Part):
         page = None
         try:
             if player_id >= OFFSET:      # nobody Understat knows yet: there is no page of his to ask for
-                raise DataUnavailable("shot-by-shot finishing and earlier seasons come from Understat, which has no page for him yet.")
+                raise DataUnavailable("Understat has no page for him yet.")
             page = (await self.repo.player(player_id)).data
             if not wb.favorites.known(player_id):
                 wb.favorites.put(player_id, page.favorite_position)
@@ -59,7 +72,7 @@ class PlayerPage(Part):
                 ds, fetched = await wb.datasets.players([(code, s) for s in want])
                 row = next(r for r in ds.rows if r["id"] == player_id)
         except AppError as exc:
-            warnings.append(f"Shot and career detail unavailable: {exc.message}")
+            warnings.append(f"His shots are only those of the stored matches, and his seasons only those on this computer: {exc.message}")
 
         ls_latest = fetched[-1].data
         team_name = row["teams"][-1] if row["teams"] else None
@@ -71,7 +84,7 @@ class PlayerPage(Part):
                 team_ctx = {"team": team_name, "chain_share": mine["chain_share"], "share_npxg": mine["share_npxg"], "share_xa": mine["share_xa"]}
         behind = [f.data for f in fetched if page is None or f.data.base is not None]    # the seasons his own page does not cover
         stored = await asyncio.to_thread(self._stored_shots, behind, player_id) if behind else []
-        detail = player_detail(row, page, want, team_ctx, ds.pools, stored)
+        detail = player_detail(row, page, want, team_ctx, ds.pools, stored, await self._table_lines(player_id, [f.data for f in fetched]))
         detail["running"] = {**await asyncio.to_thread(wb.running.player_summary, ls_latest, player_id), "minutes": row["run_minutes"], "in_pool": row["run_in_pool"],
                              "pool_n": ds.pools.get(row["group"], {}).get("km90", 0), "pool_minutes": ds.run_pool_minutes, "goalkeeper": row["group"] == "GK"}
         if not detail["events"]["available"]:
@@ -88,6 +101,43 @@ class PlayerPage(Part):
             "meta": {**fetched[-1].meta.to_dict(), "warnings": warnings},
             "detail": detail, "similar": similar, "insights": dicts(insights), "shortlisted": player_id in wb.shortlist.ids(),
         }
+
+    async def _table_lines(self, player_id: int, shown: list[LeagueSeason]) -> list[PlayerSeason]:
+        """His line in every league table on this computer: the seasons this page shows as it shows them, the current season of the other leagues, and
+        the past seasons that were stored to their last match (one stored half-way would pass for a whole one). Someone who goes by WhoScored's id
+        this season has his earlier lines under Understat's, when it is certain which that is. Nothing is fetched for it."""
+        wb, now = self.wb, current_season(self.today)
+        stored = self.repo.cached_leagues()
+        past = [(s["league"], s["season"]) for s in stored if s["complete"] and s["season"] != now]
+        live = sorted({*((s["league"], s["season"]) for s in stored if s["season"] == now), *(key for key in ML.seasons(self.store) if key[1] == now)})
+        found: list[dict[int, list[PlayerSeason]]] = []
+        for name, keys, load in (("past", past, wb.fill.cached), ("live", live, self._live_season)):
+            version = (self.repo.epochs.get("match", 0), *((key, self.repo.version("league", f"{key[0]}:{key[1]}"), self.events.version(*key)) for key in keys))
+            found.append(await wb.memo(("table-lines", name), version, partial(_lines_by_player, keys, load)))
+        ids = [player_id]
+        if player_id >= OFFSET:
+            ids += await asyncio.to_thread(self._earlier_ids, player_id, shown[-1], found[0], [(lg, s) for lg, s, _ in self.events.seasons() if (lg, s) in past])
+        lines = {(p.league, p.season): p for i in ids for by_id in found for p in by_id.get(i, ())}
+        for ls in shown:
+            lines.pop((ls.league, ls.season), None)
+            lines.update({(p.league, p.season): p for p in ls.players if p.id == player_id})
+        return list(lines.values())
+
+    def _earlier_ids(self, player_id: int, ls: LeagueSeason, past: dict[int, list[PlayerSeason]], keys: list[tuple[str, int]]) -> list[int]:
+        """The Understat id he had before, for someone who goes by WhoScored's: settled by WhoScored's own id in an earlier season's matches, else by
+        his exact name at a club he still plays for, when nobody else in any stored season has that name. Empty when neither does. Blocking."""
+        here = {p.id: p for p in ls.players}
+        linked = next((us for key in sorted(keys, key=lambda k: -k[1]) if (us := self.wb.fill.current_id(*key, player_id)) != player_id), None)
+        if linked is None and player_id in here:
+            me = here[player_id]
+            same = [i for i, lines in past.items() if any(fold(p.name) == fold(me.name) for p in lines)]
+            linked = next((i for i in same if len(same) == 1 and any(set(p.teams) & set(me.teams) for p in past[i])), None)
+        return [linked] if linked is not None and linked not in here else []       # in this season's table himself: he is someone else
+
+    def _live_season(self, league: str, season: int) -> LeagueSeason | None:
+        """The current season as stored, with every match either source has. Blocking."""
+        ls = self.wb.fill.cached(league, season)
+        return None if ls is None else self.wb.fill.full(ls)
 
     def _stored_shots(self, seasons, player_id: int) -> list:
         """His shots in the stored match pages of these seasons. Blocking."""

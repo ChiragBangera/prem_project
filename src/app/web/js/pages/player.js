@@ -19,6 +19,7 @@ import { MiniBars } from "../charts/mini.js";
 import { rememberVisit } from "../ui/palette.js";
 import { MapLab } from "../ui/maplab.js";
 import { PlayerTrend } from "./player-trend.js";
+import { careerNote, seasonTicks, xgGames } from "../lib/career.js";
 import { readBar } from "../lib/percentile.js";
 import { PlayerMoves } from "../ui/moves.js";
 import { PlayerGoalMouth } from "../ui/goalmouth.js";
@@ -330,10 +331,9 @@ function Finishing({ d }) {
 
 // ------------------------------------------------------------------ seasons
 
-function Seasons({ career }) {
+function Seasons({ career, own }) {
   const rows = [...career].sort((a, b) => a.season - b.season);
-  // four small charts share a row: with five or more seasons the full label (2021/22) runs into its neighbour, so the century is dropped (21/22)
-  const labels = rows.map((r) => (rows.length > 4 ? seasonLabel(r.season).slice(2) : seasonLabel(r.season)));
+  const labels = seasonTicks(rows);
   const cur = rows.length - 1;
   const cols = [
     { key: "season", label: "Season", sortable: false, className: "strong", render: (r) => seasonLabel(r.season) },
@@ -342,7 +342,7 @@ function Seasons({ career }) {
     { key: "games", label: "Apps", num: true, sortable: false },
     { key: "minutes", label: "Min", num: true, sortable: false },
     { key: "goals", label: "G", num: true, sortable: false },
-    { key: "xg", label: "xG", num: true, sortable: false, render: (r) => nf(r.xg, 1) },
+    { key: "xg", label: "xG", num: true, sortable: false, render: (r) => html`${nf(r.xg, 1)}${xgGames(r) ? html`<span class="muted small" title="Understat has published this many of the games"> in ${xgGames(r)}</span>` : null}` },
     { key: "assists", label: "A", num: true, sortable: false },
     { key: "xa", label: "xA", num: true, sortable: false, render: (r) => nf(r.xa, 1) },
     { key: "npxg90", label: "npxG/90", num: true, sortable: false, render: (r) => nf(r.npxg90, 2) },
@@ -358,8 +358,8 @@ function Seasons({ career }) {
     ${rows.length > 1 ? html`<div class="grid cols-4">${series.map((s) => html`<${Card} key=${s.key} title=${s.label} sub="By season">
       <${MiniBars} labels=${labels} values=${rows.map((r) => r[s.key])} format=${(v) => nf(v, s.digits)} highlight=${cur} />
     </${Card}>`)}</div>` : null}
-    <${Card} flush title="Season by season" sub="Every league season Understat has for him. Rates use league minutes only.">
-      <${DataTable} columns=${cols} rows=${[...rows].reverse()} rowKey=${(r) => r.season} dense caption="Career" />
+    <${Card} flush title="Season by season" sub=${careerNote(rows, own)}>
+      <${DataTable} columns=${cols} rows=${[...rows].reverse()} rowKey=${(r) => `${r.season} ${r.team}`} dense caption="Career" />
     </${Card}>
   </div>`;
 }
@@ -476,13 +476,13 @@ function PlayerView({ d, id, tab, span, setSpan }) {
       ${/* how he was classified is reference, not a finding: it closes the page */""}
       <${RoleFacts} d=${detail} ctx=${metaState.catalog} />
     </div>` : null}
-    ${tab === "trend" ? html`<${PlayerTrend} id=${id} league=${dScope.league} defaultSeason=${mapSeason} career=${detail.career} group=${p.group} groupLabel=${detail.group_label} catalog=${metaState.catalog} />` : null}
+    ${tab === "trend" ? html`<${PlayerTrend} id=${id} league=${dScope.league} defaultSeason=${mapSeason} career=${detail.career_own ? detail.career : []} group=${p.group} groupLabel=${detail.group_label} catalog=${metaState.catalog} />` : null}
     ${tab === "maps" ? html`<${PlayerMaps} id=${id} league=${dScope.league} season=${mapSeason} />` : null}
     ${tab === "matches" ? html`<${PlayerMatches} id=${id} league=${dScope.league} season=${mapSeason} />` : null}
     ${tab === "running" ? (detail.running?.available ? html`<${PlayerRunning} d=${detail} league=${dScope.league} season=${mapSeason} />`
       : html`<${Card} title="Running"><${EmptyState} compact icon="clock" title="No running data for him here" text="Running data comes from Sofascore's tracking, for the Premier League and Serie A, and only where you have Sofascore's consent (see the Data page)." /></${Card}>`) : null}
     ${tab === "finishing" ? html`<div class="stack" style=${{ "--gap": "16px" }}><${Finishing} d=${detail} /><${PlayerGoalMouth} id=${id} league=${dScope.league} season=${mapSeason} name=${detail.player?.name} /></div>` : null}
-    ${tab === "seasons" ? html`<${Seasons} career=${detail.career} />` : null}
+    ${tab === "seasons" ? html`<${Seasons} career=${detail.career} own=${detail.career_own} />` : null}
     ${tab === "similar" ? html`<${Similar} d=${{ ...d, scope: dScope, similar: d.similar }} scope=${scope} meta=${meta} id=${id} />` : null}
   `;
 }

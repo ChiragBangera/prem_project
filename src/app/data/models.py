@@ -112,6 +112,7 @@ class PlayerSeason:
     # Set only on a season WhoScored has completed (see app.workbench.fill): the counts Understat's xG numbers go with, when the totals
     # above cover more matches than Understat has published. None: the same matches, as in every season Understat has in full.
     window: dict[str, int] | None = None
+    repeated: int = 0  # games taken off because Understat lists the match twice (see app.data.repeats)
 
     @property
     def team(self) -> str:
@@ -190,6 +191,8 @@ class CareerSeason:
     xa: float
     xgchain: float
     xgbuildup: float
+    window: dict[str, int] | None = None  # as on PlayerSeason: the counts his xG numbers go with, when they cover fewer matches than the totals
+    repeated: int = 0  # as on PlayerSeason
 
 
 @dataclass(slots=True)

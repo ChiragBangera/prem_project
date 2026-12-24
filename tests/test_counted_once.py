@@ -80,7 +80,7 @@ def test_two_shots_in_one_minute_are_two_shots():
 def test_the_players_totals_lose_the_second_copy():
     ls = counted_once(season(), [normalize_match_page(twice(raw_match_page()), 1000)])
     ann = next(p for p in ls.players if p.id == 101)
-    assert (ann.games, ann.minutes, ann.goals, ann.npg, ann.shots) == (7, 550, 5, 4, 21)
+    assert (ann.games, ann.minutes, ann.goals, ann.npg, ann.shots, ann.repeated) == (7, 550, 5, 4, 21, 1)
     assert ann.xg == pytest.approx(4.5) and ann.npxg == pytest.approx(3.7) and ann.xgchain == pytest.approx(5.7)
     assert next(p for p in ls.players if p.id == 102) == next(p for p in season().players if p.id == 102)            # he is not on that page
 
