@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  countOf, normalizeItem, kindCounts, breakdownText, combinedText, pctText, sharePct,
+  countOf, normalizeItem, kindCounts, breakdownText, combinedText, pctText, sharePct, ratioPct, impactSharePct,
   xgText, xgKnownText, summaryForKind, niceAxisMax, stripPositions, viewOf,
   baselineLine, baselineTitle, qualificationText, leaderVolume, baselineSentence,
   hisText, entryShareText, qualifiedNote, posLabel, groupNoun, groupPlural,
@@ -201,6 +201,35 @@ test("pctText and sharePct format valid fractions and guard non-numbers", () => 
   assert.equal(sharePct(NaN), null);
   assert.equal(sharePct(Infinity), null);
   assert.equal(sharePct("0.5"), null);
+});
+
+test("impact percentages come from raw numerators and denominators without double rounding", () => {
+  assert.equal(ratioPct(51, 101), 50);
+  assert.notEqual(ratioPct(51, 101), 51);
+  assert.equal(ratioPct(0, 5), 0);
+  assert.equal(ratioPct(5, 5), 100);
+  assert.equal(ratioPct(null, 5), null);
+  assert.equal(ratioPct(5, null), null);
+  assert.equal(ratioPct(5, 0), null);
+  assert.equal(ratioPct(5, -1), null);
+  assert.equal(ratioPct(NaN, 5), null);
+  assert.equal(ratioPct(5, Infinity), null);
+  assert.equal(ratioPct("5", 10), null);
+
+  assert.equal(impactSharePct({ shots: 51, side_shots: 101, shot_share: 0.505 }, "shot"), 50);
+  assert.equal(impactSharePct({ shots: 1, side_shots: 0, shot_share: 0.512 }, "shot"), 51);
+  assert.equal(impactSharePct({ shots: 0, side_shots: 0, shot_share: null }, "shot"), null);
+  assert.equal(impactSharePct({}, "shot"), null);
+  assert.equal(impactSharePct(null, "shot"), null);
+
+  assert.equal(impactSharePct({ xg: 0.51, side_xg: 1.01, xg_known: 2, side_xg_known: 2, xg_share: 0.505 }, "xg"), 50);
+  assert.equal(impactSharePct({ xg: 0.5, side_xg: 0, xg_known: 1, side_xg_known: 1, xg_share: null }, "xg"), null);
+  assert.equal(impactSharePct({ xg: 0.5, side_xg: 1, xg_known: 0, side_xg_known: 1, xg_share: null }, "xg"), null);
+  assert.equal(impactSharePct({ xg: 0.5, side_xg: 1, xg_known: 1, side_xg_known: 0, xg_share: null }, "xg"), null);
+  assert.equal(impactSharePct({ xg: 0.5, side_xg: 1, xg_known: 1, side_xg_known: 1, xg_share: null }, "xg"), 50);
+  assert.equal(impactSharePct({ xg: 0, side_xg: 1, xg_known: 1, side_xg_known: 1, xg_share: null }, "xg"), 0);
+  assert.equal(impactSharePct({ xg: 0.5, side_xg: 1, xg_known: 0, side_xg_known: 1, xg_share: 0.4 }, "xg"), 40);
+  assert.equal(impactSharePct({}, "unknown"), null);
 });
 
 test("xG wording handles missing values, decimals and known counts", () => {

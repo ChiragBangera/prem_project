@@ -7,12 +7,16 @@ import { Card, EmptyState, Notice, Segmented, Select, Skeleton, Stat, matchHref,
 import { DataTable } from "../ui/table.js";
 import { OutcomeCard, ReferenceStrip } from "../ui/outcomes.js";
 import {
-  baselineSentence, breakdownText, entryShareText, hisText, kindCounts, leaderVolume, pctText, posLabel,
+  baselineSentence, breakdownText, entryShareText, hisText, impactSharePct, kindCounts, leaderVolume, pctText, posLabel,
   qualifiedNote, summaryForKind, xgKnownText, xgText,
 } from "../lib/outcomes.js";
 
 const RESULT = { w: "W", d: "D", l: "L" };
 const resultLetter = (r) => RESULT[r] || "–";
+const shareText = (impact, kind) => {
+  const pct = impactSharePct(impact, kind);
+  return pct == null ? "–" : `${pct}%`;
+};
 
 /** One shared select for the six action kinds. */
 function kindPicker(kinds, value, onChange, label = "Kind of action") {
@@ -162,7 +166,11 @@ function Impact({ d }) {
     {
       key: "shot_share", label: "Share of his side's shots", band: "Team context", num: true,
       value: (r) => (r.events ? (r.impact?.shot_share ?? null) : null),
-      render: (r) => (r.events && r.impact ? pctText(r.impact.shot_share) : dash),
+      render: (r) => {
+        if (!r.events || !r.impact) return dash;
+        const text = shareText(r.impact, "shot");
+        return text === "–" ? dash : text;
+      },
     },
     {
       key: "xg_share", label: "Share of his side's known xG", band: "Team context", num: true,
@@ -173,7 +181,7 @@ function Impact({ d }) {
         const parts = [];
         if (x.shots != null) parts.push(`his ${x.xg_known ?? 0} of ${x.shots} shots`);
         if (x.side_shots != null) parts.push(`side ${x.side_xg_known ?? 0} of ${x.side_shots} shots`);
-        return html`<span title=${parts.length ? parts.join(", ") : undefined}>${pctText(x.xg_share)}</span>`;
+        return html`<span title=${parts.length ? parts.join(", ") : undefined}>${shareText(x, "xg")}</span>`;
       },
     },
     {
@@ -196,7 +204,7 @@ function Impact({ d }) {
           title="The shots his side took after moves he was part of." />
         <${Stat} label="xG from his moves" value=${hasShotData ? xgText(imp.xg) : "–"} sub=${hasShotData ? xgKnownText(imp.xg_known ?? 0, imp.shots ?? 0) : "no shot impact data"}
           title="Understat's xG for the shots his moves came to." />
-        <${Stat} label="Share of his side's shots" value=${hasShotData ? pctText(imp.shot_share) : "–"} sub=${hasShotData ? "team context" : "no shot impact data"}
+        <${Stat} label="Share of his side's shots" value=${hasShotData ? shareText(imp, "shot") : "–"} sub=${hasShotData ? "team context" : "no shot impact data"}
           title="His side's shots after his moves as a share of all its shots in those matches." />
         <${Stat} label="Moves lost / ended per 90" value=${`${per90(d.summary.lost)} / ${per90(d.summary.broken)}`} sub="per 90 of event minutes"
           title="Moves that ended with him losing the ball, and opponents' moves he ended, per 90 minutes of event data." />
