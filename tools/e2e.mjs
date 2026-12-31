@@ -820,32 +820,67 @@ await check("leader links with an explicit season and span keep the requested wi
   const current = meta.current_season;
   await fresh();
   const requests = [];
+  const profileNotes = [];
+  let outcomesNote;
+  const onResponse = async (res) => {
+    const u = new URL(res.url());
+    if (/^\/api\/player\/\d+\/outcomes$/.test(u.pathname) && res.ok()) {
+      try {
+        const body = await res.json();
+        outcomesNote = body.scope?.note ?? null;
+      } catch (_) { /* the profile assertions still cover the request */ }
+    }
+  };
+  page.on("response", onResponse);
   await page.route("**/api/player/*", async (route) => {
     const u = new URL(route.request().url());
     if (!/^\/api\/player\/\d+$/.test(u.pathname)) return route.continue();
-    requests.push(u.searchParams.get("seasons") ? `seasons=${u.searchParams.get("seasons")}` : `season=${u.searchParams.get("season")}`);
-    if (!u.searchParams.get("seasons")) {
+    const seasonsParam = u.searchParams.get("seasons");
+    const seasonParam = u.searchParams.get("season");
+    requests.push({ seasons: seasonsParam, season: seasonParam });
+    if (!seasonsParam) {
       // Simulate a leader absent from the latest season: a single-season request falls back to the earlier one.
-      const season = Number(u.searchParams.get("season") || current);
+      const season = Number(seasonParam || current);
       const fallback = new URL(route.request().url());
       fallback.searchParams.set("season", String(season - 1));
       const res = await route.fetch({ url: fallback.toString() });
       const body = await res.json();
       body.scope = { ...body.scope, seasons: [season - 1], labels: [`${season - 1}/${String(season).slice(2)}`], note: `He has no ${season}/${String(season + 1).slice(2)} minutes, so showing ${season - 1}/${String(season).slice(2)}.` };
+      profileNotes.push(body.scope.note);
       await route.fulfill({ json: body });
       return;
     }
-    await route.continue();
+    if (!seasonParam) {
+      // The parent profile omitted the latest explicit season alongside seasons: simulate an auto-resolution notice above the tab.
+      const res = await route.fetch();
+      const body = await res.json();
+      body.scope = { ...body.scope, note: `${current}/${String(current + 1).slice(2)} has only 2 rounds played, so showing ${current - 1}/${String(current).slice(2)}.` };
+      profileNotes.push(body.scope.note);
+      await route.fulfill({ json: body });
+      return;
+    }
+    const res = await route.fetch();
+    const body = await res.json();
+    profileNotes.push(body.scope?.note ?? null);
+    await route.fulfill({ json: body });
   });
   try {
-    await go(`/player/${id}?league=EPL&season=${current}&span=2`);
-    await page.waitForSelector(".tabs", { timeout: 30000 });
+    await go(`/player/${id}?league=EPL&season=${current}&span=2&tab=outcomes`);
+    await page.waitForSelector(".outcome-card", { timeout: 30000 });
     expect(requests.length > 0, "the profile should have requested the player");
-    expect(requests[0] === `seasons=${current},${current - 1}`, `the first request should ask for both seasons at once: ${requests[0]}`);
-    expect(!requests.some((r) => r === `season=${current}` || r === `seasons=${current - 1},${current - 2}`), "the requested span should not shift to an earlier season: " + requests.join(", "));
-    expect(requests.every((r) => r.includes(String(current))), "every profile request should keep the latest requested season: " + requests.join(", "));
+    expect(requests[0].seasons === `${current},${current - 1}`, `the first request should ask for both seasons at once: ${JSON.stringify(requests[0])}`);
+    expect(requests[0].season === String(current), `the parent profile request should pass the latest selected season explicitly: ${JSON.stringify(requests[0])}`);
+    expect(requests.every((r) => r.season), "every parent profile request should pass an explicit season: " + JSON.stringify(requests));
+    expect(!requests.some((r) => r.seasons === `${current - 1},${current - 2}`), "the requested span should not shift to an earlier season: " + JSON.stringify(requests));
+    expect(requests.every((r) => !r.seasons || r.seasons.includes(String(current))), "every multi-season request should keep the latest requested season: " + JSON.stringify(requests));
+    expect(profileNotes.length > 0 && profileNotes.every((note) => note == null), "the profile scope should carry no auto-resolution note: " + JSON.stringify(profileNotes));
+    expect(outcomesNote === null, "the outcomes scope should carry no auto-resolution note: " + String(outcomesNote));
+    const text = await bodyText();
+    expect(!/has only \d+ rounds? played|is not available yet, so showing|minutes in this league, so showing/.test(text),
+      "no unrelated fallback notice should show above the explicit span: " + text.slice(0, 300));
     expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
   } finally {
+    page.off("response", onResponse);
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
 });

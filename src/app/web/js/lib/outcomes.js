@@ -62,6 +62,26 @@ export function pctText(value) {
   return pct(value);
 }
 
+export function ratioPct(num, den) {
+  return isFiniteNumber(num) && isFiniteNumber(den) && den > 0 ? Math.round((num / den) * 100) : null;
+}
+
+export function impactSharePct(impact, kind) {
+  const x = impact || {};
+  if (kind === "shot") {
+    const raw = ratioPct(x.shots, x.side_shots);
+    return raw != null ? raw : sharePct(x.shot_share);
+  }
+  if (kind === "xg") {
+    if (isFiniteNumber(x.xg_known) && x.xg_known > 0 && isFiniteNumber(x.side_xg_known) && x.side_xg_known > 0) {
+      const raw = ratioPct(x.xg, x.side_xg);
+      if (raw != null) return raw;
+    }
+    return sharePct(x.xg_share);
+  }
+  return null;
+}
+
 const wholePct = (count, total) => (isFiniteNumber(count) && isFiniteNumber(total) && total > 0 ? Math.round((count / total) * 100) : null);
 const wholePctText = (count, total, fallback) => {
   const p = wholePct(count, total);

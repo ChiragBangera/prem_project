@@ -475,7 +475,7 @@ export default function Player({ params }) {
   const explicitSeason = /^\d+$/.test(String(query.season ?? "")) ? Number(query.season) : null;
   const [resolved, setResolved] = useState(explicitSeason);
   const seasons = span > 1 && resolved ? Array.from({ length: span }, (_, i) => resolved - i) : undefined;
-  const q = useApi(`/api/player/${id}`, { league, season: seasons ? undefined : season, seasons });
+  const q = useApi(`/api/player/${id}`, { league, season: seasons ? String(Math.max(...seasons)) : season, seasons });
   useEffect(() => {
     if (span > 1 && explicitSeason != null) {
       setResolved(explicitSeason);
