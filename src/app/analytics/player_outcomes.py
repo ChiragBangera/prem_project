@@ -152,7 +152,7 @@ def _baseline_view(rows: Sequence[dict], spec: dict, group: str, player_id: int,
     qualified: list[dict] = []
     for r in rows:
         counts = r.get("ev_c")
-        if not counts or not r.get("ev_in_pool") or not applies(metric, r.get("group")):
+        if not counts or not r.get("ev_in_pool") or not applies(metric, str(r.get("group") or "")):
             continue
         n = _count(counts, total_names)
         if n < min_n:
@@ -197,26 +197,27 @@ def _baseline_view(rows: Sequence[dict], spec: dict, group: str, player_id: int,
     his_counts = his_row.get("ev_c") if his_row is not None else None
     n = _count(his_counts or {}, total_names)
     num = _count(his_counts or {}, num_names)
-    raw = num / n if n else None
+    his_raw = num / n if n else None
     qualified_his = bool(
-        his_row is not None and his_counts and his_row.get("ev_in_pool") and applies(metric, his_row.get("group")) and n >= min_n
+        his_row is not None and his_counts and his_row.get("ev_in_pool")
+        and applies(metric, str(his_row.get("group") or "")) and n >= min_n
     )
     if qualified_his and league_pool is not None:
         rank = next(
-            (ranks[j] for j, item in enumerate(league_sorted) if item["entry"]["id"] == player_id and item["raw"] == raw),
+            (ranks[j] for j, item in enumerate(league_sorted) if item["entry"]["id"] == player_id and item["raw"] == his_raw),
             None,
         )
     else:
         rank = None
     pct_key = metric_key if not lost or spec["lost_metric"] else None
     pct = None
-    if qualified_his and role_pool is not None and pct_key is not None:
+    if qualified_his and role_pool is not None and pct_key is not None and his_row is not None:
         pct = (his_row.get("full_pct") or {}).get(pct_key)
     his = {
-        "n": n, "num": num, "value": round(raw, 3) if raw is not None else None,
+        "n": n, "num": num, "value": round(his_raw, 3) if his_raw is not None else None,
         "qualified": qualified_his, "rank": rank, "pct": pct,
     }
-    view = {"his": his, "role": role_pool, "league": league_pool}
+    view: dict[str, object] = {"his": his, "role": role_pool, "league": league_pool}
     if top > 0 and league_pool is not None:
         leaders = []
         for j in range(min(top, len(league_sorted))):
