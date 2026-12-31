@@ -617,7 +617,9 @@ def test_outcomes_resolves_offset_ids(events_client):
     shifted = outcomes(events_client, OFFSET + wid).json()
     assert shifted["player"]["id"] == picked["id"]
     assert shifted["available"] is True
-    assert shifted == canonical
+    # age_seconds is the age of the cached league at the moment of each request and can tick between them.
+    assert {k: v for k, v in shifted.items() if k != "meta"} == {k: v for k, v in canonical.items() if k != "meta"}
+    assert {k: v for k, v in shifted["meta"].items() if k != "age_seconds"} == {k: v for k, v in canonical["meta"].items() if k != "age_seconds"}
 
 
 def test_outcomes_unavailable_without_events_and_unlinked(tmp_path):
