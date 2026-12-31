@@ -112,7 +112,8 @@ export function OutcomeBars({ rows, minN = 5, peers = "", solid = "came to a sho
       const baseline = detailed ? r.baseline ?? null : null;
       const baselineText = baseline ? baselineLine(baseline, { groupLabel: r.groupLabel, view }) : null;
       const baselineTip = baseline ? baselineTitle(baseline, { groupLabel: r.groupLabel, view }) : "";
-      const notRankedTip = (baseline && baseline[view] && qualifiedNote(baseline[view], baseline)) || "Not ranked: needs the event-minute pool and the minimum attempts";
+      const viewData = baseline ? baseline[view] : null;
+      const notRankedTip = (viewData && qualifiedNote(viewData, baseline)) || (r.pctQualified ? "No percentile for this view" : "Not ranked: needs the event-minute pool and the minimum attempts");
       const num = detailed
         ? html`<span class="ob-num num"><b>${r.shot}</b> of ${r.n}</span>`
         : html`<span class="ob-num num"><b>${r.shot}</b> of ${r.n}${share != null ? html` <span class="muted">· ${Math.round(share * 100)}%</span>` : null}${r.lost != null && r.n > 0 ? html`<span class="ob-lostnum muted xsmall" title="After this many, his side lost the ball within three actions"> · ${r.lost} lost soon</span>` : null}</span>`;
@@ -120,7 +121,9 @@ export function OutcomeBars({ rows, minN = 5, peers = "", solid = "came to a sho
         ? (r.pct != null
             ? html`<span class="ob-pct xsmall" title=${`higher than ${Math.round(r.pct)}% of role peers with enough event data`}>${ordinal(Math.round(r.pct))} pct</span>`
             : r.pctSuppressed
-              ? html`<span class="ob-pct xsmall muted" title=${notRankedTip}>not ranked</span>`
+              ? (r.pctQualified
+                  ? html`<span class="ob-pct xsmall muted" title=${notRankedTip}>–</span>`
+                  : html`<span class="ob-pct xsmall muted" title=${notRankedTip}>not ranked</span>`)
               : html`<span class="ob-pct"></span>`)
         : (r.pct != null ? html`<span class="ob-pct xsmall" title=${`That share is higher than ${Math.round(r.pct)}% of ${peers || "peers"}`}>${ordinal(Math.round(r.pct))} pct</span>` : html`<span class="ob-pct"></span>`);
       return html`<div key=${r.key || r.label} class=${"ob-row" + (detailed ? " detailed" : "") + (r.n < minN ? " faint" : "")} title=${r.n < minN ? "Too few to read a share from" : undefined} style=${r.color ? { "--ob": r.color } : null}>

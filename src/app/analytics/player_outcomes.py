@@ -198,10 +198,10 @@ def _baseline_view(rows: Sequence[dict], spec: dict, group: str, player_id: int,
     n = _count(his_counts or {}, total_names)
     num = _count(his_counts or {}, num_names)
     his_raw = num / n if n else None
-    qualified_his = bool(
-        his_row is not None and his_counts and his_row.get("ev_in_pool")
-        and applies(metric, str(his_row.get("group") or "")) and n >= min_n
-    )
+    role_applies = bool(his_row is not None and applies(metric, str(his_row.get("group") or "")))
+    in_pool = bool(his_row is not None and his_row.get("ev_in_pool"))
+    meets_min = bool(his_row is not None and his_counts and n >= min_n)
+    qualified_his = bool(his_row is not None and his_counts and role_applies and in_pool and meets_min)
     if qualified_his and league_pool is not None:
         rank = next(
             (ranks[j] for j, item in enumerate(league_sorted) if item["entry"]["id"] == player_id and item["raw"] == his_raw),
@@ -216,6 +216,7 @@ def _baseline_view(rows: Sequence[dict], spec: dict, group: str, player_id: int,
     his = {
         "n": n, "num": num, "value": round(his_raw, 3) if his_raw is not None else None,
         "qualified": qualified_his, "rank": rank, "pct": pct,
+        "role_applies": role_applies, "in_pool": in_pool, "meets_min": meets_min,
     }
     view: dict[str, object] = {"his": his, "role": role_pool, "league": league_pool}
     if top > 0 and league_pool is not None:
@@ -275,13 +276,16 @@ def build_match_outcomes(
         ev = event_of(f.id)
         gf, ga = (f.hg, f.ag) if side == "h" else (f.ag, f.hg)
         result = None if gf is None or ga is None else "w" if gf > ga else "l" if gf < ga else "d"
+        counters = dict(ev["counters"]) if ev is not None else None
         rows.append({
             "i": 0, "season": ls.season, "match_id": f.id, "round": f.round, "date": f.date,
             "opp": f.away if side == "h" else f.home,
             "opp_short": f.away_short if side == "h" else f.home_short,
             "home": side == "h", "gf": gf, "ga": ga, "result": result, "minutes": entry.minutes,
+            "event_minutes": counters.get("min", 0) if counters is not None else None,
             "page": page is not None, "events": ev is not None,
-            "counters": dict(ev["counters"]) if ev is not None else None,
+            "event_only": False,
+            "counters": counters,
             "impact": dict(ev["impact"]) if ev is not None else None,
         })
 
@@ -293,7 +297,9 @@ def build_match_outcomes(
             "date": game.get("date"), "opp": game.get("opp"), "opp_short": game.get("opp_short"),
             "home": game.get("home"), "gf": game.get("gf"), "ga": game.get("ga"),
             "result": game.get("result"), "minutes": game.get("minutes"),
+            "event_minutes": counters.get("min", 0) if counters is not None else None,
             "page": bool(game.get("page", False)), "events": True,
+            "event_only": True,
             "counters": dict(counters) if counters is not None else None,
             "impact": dict(impact) if impact is not None else None,
         })

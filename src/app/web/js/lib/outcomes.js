@@ -2,7 +2,6 @@
 
 import { nf, pct } from "./format.js";
 
-const round4 = (v) => Math.round(v * 10000) / 10000;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const isFiniteNumber = (v) => typeof v === "number" && Number.isFinite(v);
 const AXIS_STEPS = [0.05, 0.1, 0.2, 0.25, 0.5, 0.75, 1];
@@ -31,9 +30,9 @@ export function normalizeItem(item) {
   return {
     ...src,
     other,
-    shotShare: src.shot_share ?? (n ? round4(shot / n) : null),
-    lostShare: src.lost_share ?? (lost != null && n ? round4(lost / n) : null),
-    otherShare: src.other_share ?? (n ? round4(other / n) : null),
+    shotShare: n ? shot / n : null,
+    lostShare: lost != null && n ? lost / n : null,
+    otherShare: n ? other / n : null,
   };
 }
 
@@ -49,9 +48,9 @@ export function kindCounts(kind, counters) {
     shot,
     lost,
     other,
-    shotShare: n ? round4(shot / n) : null,
-    lostShare: hasLost && n ? round4(lost / n) : null,
-    otherShare: n ? round4(other / n) : null,
+    shotShare: n ? shot / n : null,
+    lostShare: hasLost && n ? lost / n : null,
+    otherShare: n ? other / n : null,
   };
 }
 
@@ -63,17 +62,28 @@ export function pctText(value) {
   return pct(value);
 }
 
+const wholePct = (count, total) => (isFiniteNumber(count) && isFiniteNumber(total) && total > 0 ? Math.round((count / total) * 100) : null);
+const wholePctText = (count, total, fallback) => {
+  const p = wholePct(count, total);
+  return p != null ? `${p}%` : fallback;
+};
+const entryPctText = (entry) => {
+  if (!entry) return pctText(null);
+  const count = entry.shot ?? entry.lost;
+  return wholePctText(count, entry.n, pctText(entry.value));
+};
+
 export function breakdownText(item) {
   const x = normalizeItem(item);
   if (!x.n) return "";
   const showPct = x.n >= 5;
-  const shotPct = showPct ? ` (${Math.round(x.shotShare * 100)}%)` : "";
+  const shotPct = showPct ? ` (${wholePctText(x.shot, x.n, "–")})` : "";
   if (x.lost != null) {
-    const lostPct = showPct ? ` (${Math.round(x.lostShare * 100)}%)` : "";
-    const otherPct = showPct ? ` (${Math.round(x.otherShare * 100)}%)` : "";
+    const lostPct = showPct ? ` (${wholePctText(x.lost, x.n, "–")})` : "";
+    const otherPct = showPct ? ` (${wholePctText(x.other, x.n, "–")})` : "";
     return `${x.n} total — ${x.shot} came to a shot${shotPct} · ${x.lost} lost within 3 actions${lostPct} · ${x.other} neither${otherPct}`;
   }
-  const otherPct = showPct ? ` (${Math.round(x.otherShare * 100)}%)` : "";
+  const otherPct = showPct ? ` (${wholePctText(x.other, x.n, "–")})` : "";
   return `${x.n} total — ${x.shot} came to a shot${shotPct} · ${x.other} did not come to a shot${otherPct}`;
 }
 
@@ -81,9 +91,10 @@ export function combinedText(combined) {
   if (!combined || !isFiniteNumber(combined.n) || combined.n < 20) return null;
   const x = normalizeItem(combined);
   const lost = x.lost ?? 0;
-  const lostShare = x.lostShare ?? lost / x.n;
-  const percent = (share) => Math.round(share * 100);
-  return `Of ${x.n} progressive passes and carries: ${x.shot} (${percent(x.shotShare)}%) were in a move that came to a shot · ${lost} (${percent(lostShare)}%) were followed by his side losing the ball within three more actions · ${x.other} (${percent(x.otherShare)}%) were in moves that did neither.`;
+  const shotPct = wholePct(x.shot, x.n);
+  const lostPct = wholePct(lost, x.n);
+  const otherPct = wholePct(x.other, x.n);
+  return `Of ${x.n} progressive passes and carries: ${x.shot} (${shotPct}%) were in a move that came to a shot · ${lost} (${lostPct}%) were followed by his side losing the ball within three more actions · ${x.other} (${otherPct}%) were in moves that did neither.`;
 }
 
 export function xgText(xg) {
@@ -163,7 +174,7 @@ export function baselineLine(baseline, { groupLabel, view = "shot" } = {}) {
     parts.push(`Typical ${groupNoun(groupLabel)} ${pctText(v.role.median)}`);
   }
   if (v.league?.best) {
-    parts.push(`Best in league ${pctText(v.league.best.value)} (${v.league.best.name})`);
+    parts.push(`Best in league ${entryPctText(v.league.best)} (${v.league.best.name})`);
   }
   return parts.length ? parts.join(" · ") : "Not enough qualified players yet";
 }
@@ -177,11 +188,11 @@ export function baselineTitle(baseline, { groupLabel, view = "shot" } = {}) {
   const roleBest = v.role?.best;
   const leagueBest = v.league?.best;
   if (roleBest) {
-    parts.push(`Best ${groupNoun(groupLabel)}: ${roleBest.name}, ${pctText(roleBest.value)}, ${leaderVolume(roleBest, unit)}`);
+    parts.push(`Best ${groupNoun(groupLabel)}: ${roleBest.name}, ${entryPctText(roleBest)}, ${leaderVolume(roleBest, unit)}`);
   }
   if (leagueBest) {
     const leader = leagueBest.team ? `${leagueBest.name}, ${leagueBest.team}` : leagueBest.name;
-    parts.push(`League leader: ${leader}, ${pctText(leagueBest.value)}, ${leaderVolume(leagueBest, unit)}`);
+    parts.push(`League leader: ${leader}, ${entryPctText(leagueBest)}, ${leaderVolume(leagueBest, unit)}`);
   }
   if (!parts.length) return "";
   const qual = qualificationText(baseline);
@@ -199,10 +210,10 @@ export function baselineSentence(baseline, { groupLabel, view = "shot" } = {}) {
   const hasLeague = Boolean(league && league.median != null && league.best);
   const roleLabel = capitalize(groupPlural(groupLabel));
   const rolePhrase = hasRole
-    ? `${roleLabel}: typical ${pctText(role.median)} · best ${pctText(role.best.value)} (${role.best.name}, ${volumeOf(role.best)})`
+    ? `${roleLabel}: typical ${pctText(role.median)} · best ${entryPctText(role.best)} (${role.best.name}, ${volumeOf(role.best)})`
     : `${roleLabel}: not enough qualified players`;
   const leaguePhrase = hasLeague
-    ? `League: typical ${pctText(league.median)} · best ${pctText(league.best.value)} (${league.best.name}, ${volumeOf(league.best)})`
+    ? `League: typical ${pctText(league.median)} · best ${entryPctText(league.best)} (${league.best.name}, ${volumeOf(league.best)})`
     : "League: not enough qualified players";
   let text = `${rolePhrase} · ${leaguePhrase}`;
   if (hasLeague) {
@@ -216,7 +227,11 @@ export function baselineSentence(baseline, { groupLabel, view = "shot" } = {}) {
 export function hisText(view, baseline) {
   const his = view?.his;
   if (!his || !his.n) return "–";
-  return `${his.num ?? 0} of ${his.n} · ${pctText(his.value)}`;
+  return `${his.num ?? 0} of ${his.n} · ${wholePctText(his.num, his.n, pctText(his.value))}`;
+}
+
+export function entryShareText(entry) {
+  return entryPctText(entry);
 }
 
 export function qualifiedNote(view, baseline) {
@@ -226,7 +241,16 @@ export function qualifiedNote(view, baseline) {
   const unit = baseline?.unit || "";
   const n = his.n ?? 0;
   if (n === 0) return unit ? `no ${unit} yet` : "no actions yet";
-  if (his.qualified) return null;
+  if (his.qualified) {
+    if (his.pct != null) return null;
+    if (view.role == null) return "not enough qualified players yet";
+    return null;
+  }
+  if (his.role_applies === false) return "not ranked: this role is not ranked here";
+  if (his.in_pool === false) return "not ranked: needs more event minutes (event-minute pool)";
   const min = baseline?.min_attempts ?? 0;
+  if (his.meets_min === false || (his.meets_min == null && isFiniteNumber(baseline?.min_attempts) && n < min)) {
+    return `not ranked: needs at least ${min}${unit ? ` ${unit}` : ""}`;
+  }
   return `not ranked: needs the event-minute pool and at least ${min}${unit ? ` ${unit}` : ""}`;
 }

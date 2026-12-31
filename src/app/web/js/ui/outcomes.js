@@ -25,6 +25,7 @@ export function OutcomeCard({ o, events, groupLabel, title = "What his actions l
       note: x.estimate ? "(estimate)" : "",
       pct,
       pctSuppressed: Boolean(b && pct == null),
+      pctQualified: Boolean(b?.[view]?.his?.qualified),
     };
   });
   const moveBaseline = o.baselines?.move_shot_pct;
@@ -41,8 +42,8 @@ export function OutcomeCard({ o, events, groupLabel, title = "What his actions l
     ? html`<button type="button" class="link outcome-more" onClick=${onOpen}>Match by match and league comparison →</button>`
     : action || null;
   return html`<${Card} title=${title} sub=${cardSub} id=${id}>
-    <div class="outcome-card">
-      <${OutcomeBars} rows=${rows} detailed view=${view} peers=${peers} />
+    <div class=${rows.length ? "outcome-card" : "outcome-card solo"}>
+      ${rows.length ? html`<${OutcomeBars} rows=${rows} detailed view=${view} peers=${peers} />` : null}
       <div class="outcome-side">
         ${lead ? html`<p class="outcome-lead">${lead}</p>` : null}
         <div class="outcome-lines">
@@ -71,9 +72,13 @@ export function ReferenceStrip({ his, p25, median, p75, best, name, unit, lowerI
   const axisMax = niceAxisMax(present.length ? Math.max(...present) : 0.05);
   const pos = stripPositions({ his, p25, median, p75, best }, axisMax);
   const bestName = name || "leader";
-  const ariaParts = [`Him ${pctText(his)}`];
+  const ariaParts = [];
+  if (p25 != null && p75 != null) ariaParts.push(`Middle half 25% to 75% (${pctText(p25)}–${pctText(p75)})`);
+  if (median != null) ariaParts.push(`Median ${pctText(median)}`);
+  if (his != null) ariaParts.push(`Him ${pctText(his)}`);
   if (best != null) ariaParts.push(`Best ${bestName} ${pctText(best)}`);
   if (lowerIsBetter) ariaParts.push("lower is better");
+  if (!ariaParts.length) ariaParts.push("no values");
   const aria = `${unit ? `${unit}: ` : ""}${ariaParts.join(", ")}`;
   return html`<div class="ref-strip" role="img" aria-label=${aria}>
     <div class="ref-track">

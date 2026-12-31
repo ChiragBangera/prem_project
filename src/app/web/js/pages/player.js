@@ -447,7 +447,7 @@ function PlayerView({ d, id, tab, span, setSpan }) {
             tip: html`<${Tip} title=${x.label} sub=${readBar(x, `${detail.group_label.toLowerCase()}s`) || `${detail.group_label}s with enough minutes`} rows=${[{ label: "Value", value: metricValue(x, x.value) }, { label: "Percentile", value: x.pct == null ? "–" : Math.round(x.pct) }, { label: "Rank", value: x.rank ? `${x.rank} of ${p.pool_n}` : "–" }]} />` }))} />` : html`<${EmptyState} compact title="Not ranked" text="Goalkeepers and players under the minute threshold are not ranked." />`}
         </${Card}>
       </div>
-      <${OutcomeCard} o=${detail.outcomes} events=${detail.events} groupLabel=${detail.group_label} onOpen=${() => setQuery({ tab: "outcomes" })} />
+      <${OutcomeCard} o=${detail.outcomes} events=${detail.events} groupLabel=${detail.group_label} onOpen=${() => setQuery({ tab: "outcomes" }, { replace: false })} />
       <${EventNote} ev=${detail.events} />
       ${detail.blocks.length ? html`<${AllMetrics} blocks=${detail.blocks} group=${detail.group_label.toLowerCase()} catalog=${metaState.catalog} pool=${{ n: p.pool_n, minutes: dScope.pool_minutes, league: dScope.league_name }} onTrend=${(k) => setQuery({ tab: "trend", tm: k })} />` : null}
       ${/* how he was classified is reference, not a finding: it closes the page */""}
@@ -472,10 +472,18 @@ export default function Player({ params }) {
   const league = query.league || scope.league;
   const season = query.season || scope.season;
   const span = Number(query.span || 1);
-  const [resolved, setResolved] = useState(null);
+  const explicitSeason = /^\d+$/.test(String(query.season ?? "")) ? Number(query.season) : null;
+  const [resolved, setResolved] = useState(explicitSeason);
   const seasons = span > 1 && resolved ? Array.from({ length: span }, (_, i) => resolved - i) : undefined;
   const q = useApi(`/api/player/${id}`, { league, season: seasons ? undefined : season, seasons });
-  useEffect(() => { const s = q.data?.scope?.seasons; if (s?.length === 1) setResolved(s[0]); }, [q.data?.scope?.seasons?.join()]);
+  useEffect(() => {
+    if (span > 1 && explicitSeason != null) {
+      setResolved(explicitSeason);
+      return;
+    }
+    const s = q.data?.scope?.seasons;
+    if (s?.length === 1) setResolved(s[0]);
+  }, [q.data?.scope?.seasons?.join(), explicitSeason, span]);
   const tab = ["outcomes", "trend", "maps", "matches", "running", "finishing", "seasons", "similar"].includes(query.tab) ? query.tab : "profile";
   useDocumentTitle(q.data?.detail?.player?.name || "Player");
   return html`<${Async} q=${q}>${(d) => html`<${PlayerView} d=${d} id=${id} tab=${tab} span=${span} setSpan=${(v) => setQuery({ span: v === "1" ? null : v })} />`}</${Async}>`;

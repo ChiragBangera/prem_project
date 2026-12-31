@@ -31,6 +31,7 @@ from app.events import matchlist as ML
 from app.insights.player import player_insights
 from app.leagues import DEFAULT_LEAGUE, FIRST_SEASON, LEAGUES, current_season, fold, season_label
 from app.workbench.fill import OFFSET
+from app.workbench.datasets import VersionChanged
 from app.workbench.pages.mapdata import map_payload, xg_reader
 from app.workbench.part import Part
 
@@ -273,163 +274,170 @@ class PlayerPage(Part):
         resolved, note = await wb.seasons.resolve(code, season)
         want = sorted(set(seasons or [resolved]))
         player_id = await asyncio.to_thread(wb.fill.current_id, code, want[-1], player_id)
-        ds, fetched = await wb.datasets.players([(code, s) for s in want])
-        row = next((r for r in ds.rows if r["id"] == player_id), None)
-        if row is None:
-            raise NotFound(f"Player {player_id} has no minutes in {code} for {', '.join(season_label(s) for s in want)}.",
-                           hint="Try another season, or another league if he moved.")
+        targets = [(code, s) for s in want]
         key = ("player-outcomes", code, tuple(want), player_id)
-        version = (*wb.seasons.version(*[(code, s) for s in want]),
-                   *(self.events.version(code, s) for s in want),
-                   *(wb.running.version(code, s) for s in want),
-                   self.repo.epochs.get("match", 0),
-                   wb.ages.roster_version())
+        while True:
+            ds, fetched, version = await wb.datasets.players_with_version(targets)
+            row = next((r for r in ds.rows if r["id"] == player_id), None)
+            if row is None:
+                raise NotFound(f"Player {player_id} has no minutes in {code} for {', '.join(season_label(s) for s in want)}.",
+                               hint="Try another season, or another league if he moved.")
 
-        def compute():
-            rows: list[dict] = []
-            coverage = {"appearances": 0, "roster_events": 0, "no_events": 0, "event_only": 0, "events": 0, "pages": 0, "minutes": 0.0}
-            minutes = 0.0
-            any_info = any_linked = False
-            for s, fetch in zip(want, fetched):
-                ls = fetch.data
-                pages = wb.fill.pages(ls)
-                info = wb.links.for_season(ls)
-                if info is not None:
-                    any_info = True
-                wid = info["players"].get(player_id) if info is not None else None
-                if wid is not None:
-                    any_linked = True
-                completed = {f.id: f for f in ls.fixtures}
-                appeared = {f.id for f, _side, _page, entry in his_matches(player_id, ls, pages) if entry is not None}
-                event_games: list[dict] = []
-                serve: Callable[[int], dict | None] | None = None
-                if info is not None and wid is not None:
-                    xg_of = xg_reader(info, self.matchbook.pages(ls))
-                    records: dict[int, dict] = {}
-                    kept: dict[int, tuple[dict, dict]] = {}
-                    for game in self.events.match_ids(code, s):
-                        gold = self.events.gold(code, s, game)
-                        if gold is None:
-                            continue
-                        rec = next((r for r in gold["players"] if r["id"] == wid), None)
-                        if rec is None:
-                            continue
-                        c = rec["c"]
-                        if not (float(c.get("min", 0) or 0) > 0 or any(c.get(k, 0) for k in OUTCOME_COUNTERS)):
-                            continue
-                        match = self.events.silver(code, s, game)
-                        me = match.by_id.get(wid) if match is not None else None
-                        moves_fields = {"moves": c.get("mv_in", 0), "moves_shot": c.get("mv_shot_in", 0),
-                                        "moves_lost": c.get("mv_lost", 0), "moves_broken": c.get("mv_broken", 0)}
-                        if match is not None and me is not None:
-                            xg_map = xg_of(match)
-                            moves = build_possessions(match)
-                            led = led_to_shot(moves)
+            def compute(ds=ds, fetched=fetched, row=row, version=version):
+                rows: list[dict] = []
+                coverage = {"appearances": 0, "roster_events": 0, "no_events": 0, "event_only": 0, "events": 0, "pages": 0, "minutes": 0.0}
+                minutes = 0.0
+                any_info = any_linked = False
+                for s, fetch in zip(want, fetched):
+                    ls = fetch.data
+                    pages = wb.fill.pages(ls)
+                    info = wb.links.for_season(ls)
+                    if info is not None:
+                        any_info = True
+                    wid = info["players"].get(player_id) if info is not None else None
+                    if wid is not None:
+                        any_linked = True
+                    completed = {f.id: f for f in ls.fixtures}
+                    appeared = {f.id for f, _side, _page, entry in his_matches(player_id, ls, pages) if entry is not None}
+                    event_games: list[dict] = []
+                    serve: Callable[[int], dict | None] | None = None
+                    if info is not None and wid is not None:
+                        xg_of = xg_reader(info, self.matchbook.pages(ls))
+                        records: dict[int, dict] = {}
+                        kept: dict[int, tuple[dict, dict]] = {}
+                        for game in self.events.match_ids(code, s):
+                            gold = self.events.gold(code, s, game)
+                            if gold is None:
+                                continue
+                            rec = next((r for r in gold["players"] if r["id"] == wid), None)
+                            if rec is None:
+                                continue
+                            c = rec["c"]
+                            if not (float(c.get("min", 0) or 0) > 0 or any(c.get(k, 0) for k in OUTCOME_COUNTERS)):
+                                continue
+                            match = self.events.silver(code, s, game)
+                            me = match.by_id.get(wid) if match is not None else None
+                            moves_fields = {"moves": c.get("mv_in", 0), "moves_shot": c.get("mv_shot_in", 0),
+                                            "moves_lost": c.get("mv_lost", 0), "moves_broken": c.get("mv_broken", 0)}
+                            if match is not None and me is not None:
+                                xg_map = xg_of(match)
+                                moves = build_possessions(match)
+                                led = led_to_shot(moves)
 
-                            def moves_of(_m: Match, moves=moves, led=led) -> tuple[list, list]:
-                                return moves, led
+                                def moves_of(_m: Match, moves=moves, led=led) -> tuple[list, list]:
+                                    return moves, led
 
-                            def xg_for(_m: Match, xg_map=xg_map) -> dict[int, float]:
-                                return xg_map
+                                def xg_for(_m: Match, xg_map=xg_map) -> dict[int, float]:
+                                    return xg_map
 
-                            pm = movestats.player_moves([(0, match)], wid, xg_of=xg_for, moves_of=moves_of)
-                            tm = movestats.team_moves([match], match.teams[me["tm"]]["name"], xg_of=xg_for, moves_of=moves_of)
-                            impact = {**outcome_impact(pm, tm), **moves_fields}
-                        else:
-                            impact = {**moves_fields, "shots": None, "xg": None, "xg_known": None, "side_shots": None, "side_xg": None,
-                                      "side_xg_known": None, "shot_share": None, "xg_share": None}
-                        records[game] = {"counters": dict(c), "impact": impact}
-                        kept[game] = (rec, gold)
-                    game_fixture = {game: f.id for game, f in info["all_fixtures"].items()}
-                    fixture_game = {fid: game for game, fid in game_fixture.items()}
-
-                    def serve(fixture_id, appeared=appeared, fixture_game=fixture_game, records=records):
-                        if fixture_id not in appeared:
-                            return None
-                        return records.get(fixture_game.get(fixture_id))
-
-                    for game, (rec, gold) in kept.items():
-                        fid = game_fixture.get(game)
-                        if fid is not None and fid in appeared:
-                            continue
-                        c = rec["c"]
-                        team = gold["teams"][rec["tm"]]
-                        home = team.get("side") == "h"
-                        if fid is not None and fid in completed:
-                            f = completed[fid]
-                            if f.hg is not None and f.ag is not None:
-                                gf, ga = (f.hg, f.ag) if home else (f.ag, f.hg)
+                                pm = movestats.player_moves([(0, match)], wid, xg_of=xg_for, moves_of=moves_of)
+                                tm = movestats.team_moves([match], match.teams[me["tm"]]["name"], xg_of=xg_for, moves_of=moves_of)
+                                impact = {**outcome_impact(pm, tm), **moves_fields}
                             else:
+                                impact = {**moves_fields, "shots": None, "xg": None, "xg_known": None, "side_shots": None, "side_xg": None,
+                                          "side_xg_known": None, "shot_share": None, "xg_share": None}
+                            records[game] = {"counters": dict(c), "impact": impact}
+                            kept[game] = (rec, gold)
+                        game_fixture = {game: f.id for game, f in info["all_fixtures"].items()}
+                        fixture_game = {fid: game for game, fid in game_fixture.items()}
+
+                        def serve(fixture_id, appeared=appeared, fixture_game=fixture_game, records=records):
+                            if fixture_id not in appeared:
+                                return None
+                            return records.get(fixture_game.get(fixture_id))
+
+                        for game, (rec, gold) in kept.items():
+                            fid = game_fixture.get(game)
+                            if fid is not None and fid in appeared:
+                                continue
+                            c = rec["c"]
+                            team = gold["teams"][rec["tm"]]
+                            home = team.get("side") == "h"
+                            if fid is not None and fid in completed:
+                                f = completed[fid]
+                                if f.hg is not None and f.ag is not None:
+                                    gf, ga = (f.hg, f.ag) if home else (f.ag, f.hg)
+                                else:
+                                    gf, ga = team.get("gf"), team.get("ga")
+                                result = None if gf is None or ga is None else "w" if gf > ga else "l" if gf < ga else "d"
+                                event_games.append({
+                                    "match_id": f.id, "round": f.round, "page": f.id in pages, "date": f.date,
+                                    "opp": f.away if home else f.home, "opp_short": f.away_short if home else f.home_short,
+                                    "home": home, "gf": gf, "ga": ga, "result": result, "minutes": c.get("min", 0),
+                                    "counters": records[game]["counters"], "impact": records[game]["impact"],
+                                })
+                            else:
+                                raw_opp = gold["teams"][1 - rec["tm"]]["name"]
+                                opp = info["alias"].get(raw_opp, ML.club(raw_opp))
                                 gf, ga = team.get("gf"), team.get("ga")
-                            result = None if gf is None or ga is None else "w" if gf > ga else "l" if gf < ga else "d"
-                            event_games.append({
-                                "match_id": f.id, "round": f.round, "page": f.id in pages, "date": f.date,
-                                "opp": f.away if home else f.home, "opp_short": f.away_short if home else f.home_short,
-                                "home": home, "gf": gf, "ga": ga, "result": result, "minutes": c.get("min", 0),
-                                "counters": records[game]["counters"], "impact": records[game]["impact"],
-                            })
-                        else:
-                            raw_opp = gold["teams"][1 - rec["tm"]]["name"]
-                            opp = info["alias"].get(raw_opp, ML.club(raw_opp))
-                            gf, ga = team.get("gf"), team.get("ga")
-                            score = gold.get("score")
-                            if (gf is None or ga is None) and isinstance(score, (list, tuple)) and len(score) == 2:
-                                gf, ga = (score[0], score[1]) if home else (score[1], score[0])
-                            result = None if gf is None or ga is None else "w" if gf > ga else "l" if gf < ga else "d"
-                            event_games.append({
-                                "match_id": None, "round": None, "page": False, "date": gold.get("date"),
-                                "opp": opp, "opp_short": ML.short(opp), "home": home, "gf": gf, "ga": ga,
-                                "result": result, "minutes": c.get("min", 0),
-                                "counters": records[game]["counters"], "impact": records[game]["impact"],
-                            })
-                built = build_match_outcomes(player_id, ls, pages,
-                                             event_of=serve if serve is not None else _no_event, event_games=event_games)
-                season_rows = built["rows"]
-                roster = [m for m in season_rows if m["match_id"] is not None and m["match_id"] in appeared]
-                roster_events = sum(1 for m in roster if m["events"])
-                coverage["appearances"] += len(roster)
-                coverage["roster_events"] += roster_events
-                coverage["no_events"] += len(roster) - roster_events
-                coverage["event_only"] += len(season_rows) - len(roster)
-                coverage["events"] += sum(1 for m in season_rows if m["events"])
-                coverage["pages"] += sum(1 for m in roster if m["page"])
-                minutes += sum(float(m["counters"].get("min", 0) or 0) for m in season_rows if m["events"])
-                rows.extend(season_rows)
-            rows.sort(key=lambda m: (m["season"], m["date"] or "", m["match_id"] or 0))
-            for i, m in enumerate(rows):
-                m["i"] = i
-            coverage["minutes"] = round(minutes, 1)
+                                score = gold.get("score")
+                                if (gf is None or ga is None) and isinstance(score, (list, tuple)) and len(score) == 2:
+                                    gf, ga = (score[0], score[1]) if home else (score[1], score[0])
+                                result = None if gf is None or ga is None else "w" if gf > ga else "l" if gf < ga else "d"
+                                event_games.append({
+                                    "match_id": None, "round": None, "page": False, "date": gold.get("date"),
+                                    "opp": opp, "opp_short": ML.short(opp), "home": home, "gf": gf, "ga": ga,
+                                    "result": result, "minutes": c.get("min", 0),
+                                    "counters": records[game]["counters"], "impact": records[game]["impact"],
+                                })
+                    built = build_match_outcomes(player_id, ls, pages,
+                                                 event_of=serve if serve is not None else _no_event, event_games=event_games)
+                    season_rows = built["rows"]
+                    roster = [m for m in season_rows if m["match_id"] is not None and m["match_id"] in appeared]
+                    roster_events = sum(1 for m in roster if m["events"])
+                    coverage["appearances"] += len(roster)
+                    coverage["roster_events"] += roster_events
+                    coverage["no_events"] += len(roster) - roster_events
+                    coverage["event_only"] += len(season_rows) - len(roster)
+                    coverage["events"] += sum(1 for m in season_rows if m["events"])
+                    coverage["pages"] += sum(1 for m in roster if m["page"])
+                    minutes += sum(float(m.get("event_minutes") or 0) for m in season_rows if m["events"])
+                    rows.extend(season_rows)
+                rows.sort(key=lambda m: (m["season"], m["date"] or "", m["match_id"] or 0))
+                for i, m in enumerate(rows):
+                    m["i"] = i
+                coverage["minutes"] = round(minutes, 1)
 
-            if not any_info:
-                return {"available": False, "reason": "No event data has been stored for this league and season yet. The Data page shows what is being fetched.", "matches": []}
-            if not any_linked:
-                return {"available": False, "reason": "He could not be matched safely to the event data, so nothing is shown rather than numbers from another player.", "matches": []}
-            counts = row.get("ev_c")
-            event_rows = [m for m in rows if m["events"]]
-            if counts is None or not event_rows:
-                return {"available": False, "reason": "He has no matches in the event data for these seasons.", "matches": []}
+                if not any_info:
+                    out = {"available": False, "reason": "No event data has been stored for this league and season yet. The Data page shows what is being fetched.", "matches": []}
+                elif not any_linked:
+                    out = {"available": False, "reason": "He could not be matched safely to the event data, so nothing is shown rather than numbers from another player.", "matches": []}
+                else:
+                    counts = row.get("ev_c")
+                    event_rows = [m for m in rows if m["events"]]
+                    if counts is None or not event_rows:
+                        out = {"available": False, "reason": "He has no matches in the event data for these seasons.", "matches": []}
+                    else:
+                        out = {
+                            "available": True,
+                            "coverage": coverage,
+                            "kinds": public_kinds(),
+                            "summary": {**outcome_breakdown(counts, row.get("full_pct", {})), "impact": sum_impact([m["impact"] for m in event_rows])},
+                            "matches": rows,
+                            "baselines": outcome_baselines(ds.rows, row["group"], player_id),
+                        }
+                if wb.datasets.players_version(targets) != version:
+                    raise VersionChanged
+                return out
+
+            try:
+                out = await wb.memo(key, version, compute)
+            except VersionChanged:
+                continue
+            if wb.datasets.players_version(targets) != version:
+                continue
             return {
-                "available": True,
-                "coverage": coverage,
-                "kinds": public_kinds(),
-                "summary": {**outcome_breakdown(counts, row.get("full_pct", {})), "impact": sum_impact([m["impact"] for m in event_rows])},
-                "matches": rows,
-                "baselines": outcome_baselines(ds.rows, row["group"], player_id),
+                "scope": {"league": code, "league_name": LEAGUES[code].name, "seasons": want, "labels": [season_label(s) for s in want],
+                          "note": note, "coverage": fetched[-1].data.coverage, "ev_pool_minutes": ds.ev_pool_minutes},
+                "player": {
+                    "id": player_id, "name": row["name"], "team": row["team"], "group": row["group"],
+                    "group_label": GROUP_LABELS.get(row["group"], row["group"]), "pool_n": ds.group_sizes.get(row["group"], 0),
+                    "minutes": row["ev_minutes"], "matches": row["ev_matches"], "in_pool": row["in_pool"], "ev_in_pool": row["ev_in_pool"],
+                    "seasons": sorted(want),
+                },
+                "meta": fetched[-1].meta.to_dict(),
+                **out,
             }
-
-        out = await wb.memo(key, version, compute)
-        return {
-            "scope": {"league": code, "league_name": LEAGUES[code].name, "seasons": want, "labels": [season_label(s) for s in want],
-                      "note": note, "coverage": fetched[-1].data.coverage, "ev_pool_minutes": ds.ev_pool_minutes},
-            "player": {
-                "id": player_id, "name": row["name"], "team": row["team"], "group": row["group"],
-                "group_label": GROUP_LABELS.get(row["group"], row["group"]), "pool_n": ds.group_sizes.get(row["group"], 0),
-                "minutes": row["ev_minutes"], "matches": row["ev_matches"], "in_pool": row["in_pool"], "ev_in_pool": row["ev_in_pool"],
-                "seasons": sorted(want),
-            },
-            "meta": fetched[-1].meta.to_dict(),
-            **out,
-        }
 
     def _running_reader(self, ls, player_id: int):
         """``fixture id -> his running numbers in that match``; ``None`` where there are none (not tracked, not read, or he was not matched)."""
