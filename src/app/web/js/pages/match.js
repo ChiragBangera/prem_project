@@ -240,6 +240,10 @@ export default function MatchPage({ params }) {
   // A match belongs to one league and season. Its address says which, so a link opened later, or sent to someone, finds the match whatever
   // league the app was left on; an address without them (an old link) gets them from the league in view.
   const { query } = useLocation();
+  // An address with its own league and season (a match report link from another season) uses them for the first requests too, before the
+  // scope effect has run: otherwise the first look asks the current season for a match that is not in it.
+  const readLeague = query.league || league;
+  const readSeason = query.season || season;
   useEffect(() => {
     if (query.league && query.league !== league) setLeague(query.league);
     if (query.season && query.season !== String(season)) setSeason(query.season);
@@ -248,13 +252,13 @@ export default function MatchPage({ params }) {
   // Where the match is first. One Understat has not published yet (being played, or just finished) is drawn from WhoScored's latest read:
   // the same page, with the parts that need xG waiting for Understat. Asking with follow=1 tells the updater someone is watching it.
   const [unlisted, setUnlisted] = useState(false);   // asked again every minute only while Understat has not published the match
-  const live = useApi(`/api/match/${id}/live`, { league, season, follow: 1 }, { staleMs: 0, persist: false, pollMs: unlisted ? 60000 : 0 });
+  const live = useApi(`/api/match/${id}/live`, { league: readLeague, season: readSeason, follow: 1 }, { staleMs: 0, persist: false, pollMs: unlisted ? 60000 : 0 });
   const played = live.data?.fixture?.id === id ? Boolean(live.data.fixture.played) : null;   // never the previous match's answer
   const fromRead = played === false && Boolean(live.data?.read);
   useEffect(() => setUnlisted(played === false), [played]);
   // a report made from a read has its own cache key, is asked again every minute and is never kept in the browser's store: once Understat
   // has the match, the finished report is fetched afresh and no half-time copy can come back in its place
-  const q = useApi(`/api/match/${id}`, fromRead ? { league, season, live: 1 } : { league, season },
+  const q = useApi(`/api/match/${id}`, fromRead ? { league: readLeague, season: readSeason, live: 1 } : { league: readLeague, season: readSeason },
     { enabled: played === true || fromRead, staleMs: fromRead ? 0 : 20000, persist: !fromRead, pollMs: fromRead ? 60000 : 0 });
   useDocumentTitle(played !== false ? "Match report" : live.data.phase === "full_time" ? "Full time" : live.data.phase === "upcoming" ? "Upcoming match" : "Live match");
   if (played === false && !fromRead) return html`<${Async} q=${live}>${(dd) => html`<${LiveView} d=${dd} />`}</${Async}>`;
