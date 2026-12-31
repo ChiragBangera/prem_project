@@ -106,10 +106,10 @@ def outcome_impact(pm: dict, tm: dict | None) -> dict:
     shots = int(pm.get("shots") or 0)
     xg_known = int(pm.get("shot_xg_known") or 0)
     xg = pm.get("shot_xg") if xg_known else None
-    side_shots = int(tm.get("shots") or 0) if tm is not None else 0
-    side_xg_known = int(tm.get("shot_xg_known") or 0) if tm is not None else 0
+    side_shots = int(tm.get("shots") or 0) if tm is not None else None
+    side_xg_known = int(tm.get("shot_xg_known") or 0) if tm is not None else None
     side_xg = tm.get("shot_xg") if tm is not None and side_xg_known else None
-    shot_share = round(shots / side_shots, 4) if side_shots > 0 else None
+    shot_share = round(shots / side_shots, 4) if side_shots is not None and side_shots > 0 else None
     xg_share = None
     if xg_known and tm is not None and side_xg_known and tm.get("shot_xg") is not None and tm["shot_xg"] > 0 and pm.get("shot_xg") is not None:
         xg_share = round(pm["shot_xg"] / tm["shot_xg"], 4)
@@ -199,10 +199,10 @@ def _baseline_view(rows: Sequence[dict], spec: dict, group: str, player_id: int,
         his_row is not None and his_counts and his_row.get("ev_in_pool") and applies(metric, his_row.get("group")) and n >= min_n
     )
     if qualified_his and league_pool is not None:
-        if lost:
-            rank = 1 + sum(1 for item in league_sorted if item["raw"] < raw)
-        else:
-            rank = 1 + sum(1 for item in league_sorted if item["raw"] > raw)
+        rank = next(
+            (ranks[j] for j, item in enumerate(league_sorted) if item["entry"]["id"] == player_id and item["raw"] == raw),
+            None,
+        )
     else:
         rank = None
     pct_key = metric_key if not lost or spec["lost_metric"] else None
