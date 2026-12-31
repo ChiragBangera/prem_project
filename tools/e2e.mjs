@@ -814,73 +814,61 @@ await check("actions led to match report links keep the league and earlier seaso
   }
 });
 await check("leader links with an explicit season and span keep the requested window", async () => {
-  const id = await eventPlayer();
-  expect(id != null, "no outfield player with event data in the demo world");
   const meta = await (await fetch(`${base}/api/meta`)).json();
   const current = meta.current_season;
+  const hist = current - 1;
+  const windowSeasons = [hist - 1, hist];
+  const labels = windowSeasons.map((s) => `${s}/${String(s + 1).slice(2)}`);
+  const scout = await (await fetch(`${base}/api/players?leagues=EPL&seasons=${hist}&min_minutes=1`)).json();
+  const picked = (scout.rows || []).find((r) => r.group !== "GK") || (scout.rows || [])[0];
+  expect(picked, `no player with minutes in the historical season ${hist}`);
+  const id = picked.id;
+  const sameWindow = (value) => String(value || "").split(",").map(Number).filter(Number.isFinite).sort((a, b) => a - b).join(",") === windowSeasons.join(",");
   await fresh();
-  const requests = [];
-  const profileNotes = [];
-  let outcomesNote;
-  const onResponse = async (res) => {
-    const u = new URL(res.url());
-    if (/^\/api\/player\/\d+\/outcomes$/.test(u.pathname) && res.ok()) {
-      try {
-        const body = await res.json();
-        outcomesNote = body.scope?.note ?? null;
-      } catch (_) { /* the profile assertions still cover the request */ }
-    }
+  const profileRequests = [];
+  const outcomeRequests = [];
+  const onRequest = (req) => {
+    const u = new URL(req.url());
+    if (u.pathname === `/api/player/${id}`) profileRequests.push({ season: u.searchParams.get("season"), seasons: u.searchParams.get("seasons") });
+    if (u.pathname === `/api/player/${id}/outcomes`) outcomeRequests.push({ season: u.searchParams.get("season"), seasons: u.searchParams.get("seasons") });
   };
-  page.on("response", onResponse);
-  await page.route("**/api/player/*", async (route) => {
-    const u = new URL(route.request().url());
-    if (!/^\/api\/player\/\d+$/.test(u.pathname)) return route.continue();
-    const seasonsParam = u.searchParams.get("seasons");
-    const seasonParam = u.searchParams.get("season");
-    requests.push({ seasons: seasonsParam, season: seasonParam });
-    if (!seasonsParam) {
-      // Simulate a leader absent from the latest season: a single-season request falls back to the earlier one.
-      const season = Number(seasonParam || current);
-      const fallback = new URL(route.request().url());
-      fallback.searchParams.set("season", String(season - 1));
-      const res = await route.fetch({ url: fallback.toString() });
-      const body = await res.json();
-      body.scope = { ...body.scope, seasons: [season - 1], labels: [`${season - 1}/${String(season).slice(2)}`], note: `He has no ${season}/${String(season + 1).slice(2)} minutes, so showing ${season - 1}/${String(season).slice(2)}.` };
-      profileNotes.push(body.scope.note);
-      await route.fulfill({ json: body });
-      return;
-    }
-    if (!seasonParam) {
-      // The parent profile omitted the latest explicit season alongside seasons: simulate an auto-resolution notice above the tab.
-      const res = await route.fetch();
-      const body = await res.json();
-      body.scope = { ...body.scope, note: `${current}/${String(current + 1).slice(2)} has only 2 rounds played, so showing ${current - 1}/${String(current).slice(2)}.` };
-      profileNotes.push(body.scope.note);
-      await route.fulfill({ json: body });
-      return;
-    }
-    const res = await route.fetch();
-    const body = await res.json();
-    profileNotes.push(body.scope?.note ?? null);
-    await route.fulfill({ json: body });
-  });
+  page.on("request", onRequest);
+  const profileResponse = page.waitForResponse((res) => {
+    const u = new URL(res.url());
+    return u.pathname === `/api/player/${id}` && res.request().method() === "GET";
+  }, { timeout: 30000 });
+  const outcomesResponse = page.waitForResponse((res) => {
+    const u = new URL(res.url());
+    return u.pathname === `/api/player/${id}/outcomes` && res.request().method() === "GET";
+  }, { timeout: 30000 });
   try {
-    await go(`/player/${id}?league=EPL&season=${current}&span=2&tab=outcomes`);
-    await page.waitForSelector(".outcome-card", { timeout: 30000 });
-    expect(requests.length > 0, "the profile should have requested the player");
-    expect(requests[0].seasons === `${current},${current - 1}`, `the first request should ask for both seasons at once: ${JSON.stringify(requests[0])}`);
-    expect(requests[0].season === String(current), `the parent profile request should pass the latest selected season explicitly: ${JSON.stringify(requests[0])}`);
-    expect(requests.every((r) => r.season), "every parent profile request should pass an explicit season: " + JSON.stringify(requests));
-    expect(!requests.some((r) => r.seasons === `${current - 1},${current - 2}`), "the requested span should not shift to an earlier season: " + JSON.stringify(requests));
-    expect(requests.every((r) => !r.seasons || r.seasons.includes(String(current))), "every multi-season request should keep the latest requested season: " + JSON.stringify(requests));
-    expect(profileNotes.length > 0 && profileNotes.every((note) => note == null), "the profile scope should carry no auto-resolution note: " + JSON.stringify(profileNotes));
-    expect(outcomesNote === null, "the outcomes scope should carry no auto-resolution note: " + String(outcomesNote));
+    await go(`/player/${id}?league=EPL&season=${hist}&span=2&tab=outcomes`);
+    const profileRes = await profileResponse;
+    const profileBody = await profileRes.json();
+    const outcomesRes = await outcomesResponse;
+    const outcomesBody = await outcomesRes.json();
+    expect(profileRequests.length > 0, "the profile should have requested the player");
+    expect(profileRequests[0].season === String(hist), `the profile request should use the explicit historical season ${hist}, not the current season: ${JSON.stringify(profileRequests[0])}`);
+    expect(profileRequests.every((r) => r.season === String(hist) && sameWindow(r.seasons)), "every profile request should preserve the historical window " + JSON.stringify(windowSeasons) + ": " + JSON.stringify(profileRequests));
+    expect(outcomeRequests.length > 0, "the outcomes tab should have requested the outcomes endpoint");
+    expect(outcomeRequests[0].season === String(hist), `the outcomes request should use the explicit historical season ${hist}: ${JSON.stringify(outcomeRequests[0])}`);
+    expect(outcomeRequests.every((r) => r.season === String(hist) && sameWindow(r.seasons)), "the outcomes request should preserve the historical window " + JSON.stringify(windowSeasons) + ": " + JSON.stringify(outcomeRequests));
+    expect(JSON.stringify(profileBody.scope?.seasons) === JSON.stringify(windowSeasons), "the profile scope should carry the historical window: " + JSON.stringify(profileBody.scope?.seasons));
+    expect(profileBody.scope?.labels?.every((label, i) => label === labels[i]), "the profile scope should carry the historical labels: " + JSON.stringify(profileBody.scope?.labels));
+    expect(profileBody.scope?.note == null, "the profile scope should carry no auto-resolution fallback note: " + String(profileBody.scope?.note));
+    expect(JSON.stringify(outcomesBody.scope?.seasons) === JSON.stringify(windowSeasons), "the outcomes scope should carry the historical window: " + JSON.stringify(outcomesBody.scope?.seasons));
+    expect(outcomesBody.scope?.labels?.every((label, i) => label === labels[i]), "the outcomes scope should carry the historical labels: " + JSON.stringify(outcomesBody.scope?.labels));
+    expect(outcomesBody.scope?.note == null, "the outcomes scope should carry no auto-resolution fallback note: " + String(outcomesBody.scope?.note));
+    await page.waitForSelector(".tabs", { timeout: 30000 });
+    const head = await page.locator(".page-head .page-sub").first().innerText();
+    expect(labels.every((label) => head.includes(label)), "the rendered profile scope should show the historical labels " + labels.join(", ") + ": " + head);
+    expect(!head.includes(`${current}/${String(current + 1).slice(2)}`), "the rendered profile scope should not show the current season instead of the explicit historical window: " + head);
     const text = await bodyText();
     expect(!/has only \d+ rounds? played|is not available yet, so showing|minutes in this league, so showing/.test(text),
-      "no unrelated fallback notice should show above the explicit span: " + text.slice(0, 300));
+      "no unrelated fallback notice should show above the explicit historical span: " + text.slice(0, 300));
     expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
   } finally {
-    page.off("response", onResponse);
+    page.off("request", onRequest);
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
 });
