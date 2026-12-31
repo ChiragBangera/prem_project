@@ -19,17 +19,37 @@ function kindPicker(kinds, value, onChange, label = "Kind of action") {
   return html`<${Select} compact label=${label} value=${value} options=${kinds.map((k) => ({ value: k.key, label: k.label }))} onChange=${onChange} />`;
 }
 
+/** Season (when more than one), date, opponent, result and minutes: shared by the match-by-match and impact tables. */
+function matchInfoColumns(d, band) {
+  const multiSeason = (d.scope.seasons || []).length > 1;
+  return [
+    ...(multiSeason ? [{ key: "season", label: "Season", band, value: (r) => r.season, render: (r) => seasonLabel(r.season) }] : []),
+    { key: "date", label: "Date", band, firstDir: "desc", value: (r) => r.date, render: (r) => dateShort(r.date) },
+    { key: "opp", label: "Opponent", band, value: (r) => r.opp, render: (r) => html`<span><span class="muted xsmall">${r.home ? "vs" : "at"}</span> ${r.opp}</span>` },
+    { key: "result", label: "Result", band, value: (r) => r.result, render: (r) => resultLetter(r.result) },
+    { key: "minutes", label: "Min", band, num: true, value: (r) => r.minutes, render: (r) => int(r.minutes) },
+  ];
+}
+
+const reportColumn = () => ({
+  key: "report", label: "", sortable: false,
+  render: (r) => (r.match_id ? html`<a class="link xsmall" href=${`#/match/${r.match_id}`} onClick=${(e) => e.stopPropagation()}>Match report</a>` : null),
+});
+
+/** Why he is not in the leaders table: the event-minute pool and the minimum attempts, whether he has none or too few. */
+function notRankedReason(baseline) {
+  const min = baseline?.min_attempts;
+  const unit = baseline?.unit || "";
+  if (min == null) return "Not ranked: needs the event-minute pool and minimum attempts";
+  return `Not ranked: needs the event-minute pool and at least ${min}${unit ? ` ${unit}` : ""}`;
+}
+
 /** The match-by-match breakdown for one kind, with a season total that reconciles with the summary card. */
 function MatchByMatch({ d, ok, kind, setOk }) {
-  const multiSeason = (d.scope.seasons || []).length > 1;
   const counts = (r) => (r.events && r.counters ? kindCounts(kind, r.counters) : null);
   const dash = html`<span class="muted">–</span>`;
   const cols = [
-    ...(multiSeason ? [{ key: "season", label: "Season", value: (r) => r.season, render: (r) => seasonLabel(r.season) }] : []),
-    { key: "date", label: "Date", firstDir: "desc", value: (r) => r.date, render: (r) => dateShort(r.date) },
-    { key: "opp", label: "Opponent", value: (r) => r.opp, render: (r) => html`<span><span class="muted xsmall">${r.home ? "vs" : "at"}</span> ${r.opp}</span>` },
-    { key: "result", label: "Result", value: (r) => r.result, render: (r) => resultLetter(r.result) },
-    { key: "minutes", label: "Min", num: true, value: (r) => r.minutes, render: (r) => int(r.minutes) },
+    ...matchInfoColumns(d),
     {
       key: "total", label: "Total", num: true,
       title: `${kind.label} in the match.`,
@@ -71,10 +91,7 @@ function MatchByMatch({ d, ok, kind, setOk }) {
       value: (r) => counts(r)?.other ?? null,
       render: (r) => (counts(r) ? counts(r).other : dash),
     },
-    {
-      key: "report", label: "", sortable: false,
-      render: (r) => (r.match_id ? html`<a class="link xsmall" href=${`#/match/${r.match_id}`} onClick=${(e) => e.stopPropagation()}>Match report</a>` : null),
-    },
+    reportColumn(),
   ];
   const item = summaryForKind(d.summary, ok);
   const total = item ? breakdownText(item) : "";
@@ -96,14 +113,9 @@ function Impact({ d }) {
     : imp.xg != null
       ? `xG ${xgText(imp.xg)} · ${xgKnownText(imp.xg_known, imp.shots)}`
       : "no xG yet";
-  const multiSeason = (d.scope.seasons || []).length > 1;
   const dash = html`<span class="muted">–</span>`;
   const cols = [
-    ...(multiSeason ? [{ key: "season", label: "Season", band: "Match", value: (r) => r.season, render: (r) => seasonLabel(r.season) }] : []),
-    { key: "date", label: "Date", band: "Match", firstDir: "desc", value: (r) => r.date, render: (r) => dateShort(r.date) },
-    { key: "opp", label: "Opponent", band: "Match", value: (r) => r.opp, render: (r) => html`<span><span class="muted xsmall">${r.home ? "vs" : "at"}</span> ${r.opp}</span>` },
-    { key: "result", label: "Result", band: "Match", value: (r) => r.result, render: (r) => resultLetter(r.result) },
-    { key: "minutes", label: "Min", band: "Match", num: true, value: (r) => r.minutes, render: (r) => int(r.minutes) },
+    ...matchInfoColumns(d, "Match"),
     {
       key: "moves", label: "Moves", band: "Moves he was part of", num: true,
       value: (r) => (r.events ? (r.impact?.moves ?? r.counters?.mv_in ?? null) : null),
@@ -154,10 +166,7 @@ function Impact({ d }) {
       value: (r) => (r.events ? (r.impact?.moves_broken ?? r.counters?.mv_broken ?? null) : null),
       render: (r) => (r.events ? (r.impact?.moves_broken ?? r.counters?.mv_broken ?? "–") : dash),
     },
-    {
-      key: "report", label: "", sortable: false,
-      render: (r) => (r.match_id ? html`<a class="link xsmall" href=${`#/match/${r.match_id}`} onClick=${(e) => e.stopPropagation()}>Match report</a>` : null),
-    },
+    reportColumn(),
   ];
   return html`<${Card} flush title="His impact on each match"
     sub="The shots and xG from moves he was part of, against his side's totals in the same matches.">
@@ -241,13 +250,7 @@ function Leaders({ d, ok, kind, setOk, oc, setOc }) {
   else if (his?.qualified && his.rank != null && !inLeaders) {
     status = html`<p class="his-place">His place: ${ordinal(his.rank)} of ${league.n} · ${hisText(view, baseline)}</p>`;
   } else if (his?.qualified && inLeaders) status = null;
-  else {
-    const note = qualifiedNote(view, baseline);
-    const text = note
-      ? (/^not ranked:/i.test(note) ? `Not ranked: ${note.replace(/^not ranked:\s*/i, "")}` : `Not ranked: ${note}`)
-      : "Not ranked: needs the event-minute pool and minimum attempts";
-    status = html`<p class="muted">${text}</p>`;
-  }
+  else status = html`<p class="muted">${notRankedReason(baseline)}</p>`;
   return html`<${Card} flush title="League leaders"
     sub=${`Top qualified players by share${lv === "lost" ? " lost within 3 actions (lowest is best)" : " that came to a shot"}.`}
     actions=${html`<div class="row wrap" style=${{ gap: "8px" }}>

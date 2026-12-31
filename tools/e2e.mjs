@@ -624,13 +624,36 @@ await check("actions led to tab reconciles and compares with the league", async 
   const after = await totalCell();
   expect(/^\d[\d,]*$/.test(before) && /^\d[\d,]*$/.test(after), "the picked row should carry event totals: " + before + " -> " + after);
   expect(after !== before, `changing the kind should change the Total cell (${before} -> ${after})`);
-  if ((await matchCard.locator(".small-share").count()) === 0) {
-    await matchCard.locator("select").selectOption("cross_shot_pct");
-    await settled();
-    if ((await matchCard.locator(".small-share").count()) === 0) {
-      await matchCard.locator("select").selectOption("carryprog_shot_pct");
+  const shareCol = headers.findIndex((t) => t === "share");
+  expect(shareCol >= 0, "the match table should carry a Share column: " + headers.join(" | "));
+  const kindSelect = matchCard.locator("select");
+  const kindValues = await kindSelect.locator("option").evaluateAll((opts) => opts.map((o) => o.value));
+  // A match with 1–4 actions of a kind has too small a share to read: its Share cell must fade (.small-share) and say why on hover.
+  let small = null;
+  for (const kv of kindValues) {
+    if ((await kindSelect.inputValue()) !== kv) {
+      await kindSelect.selectOption(kv);
       await settled();
     }
+    const n = await rows.count();
+    for (let i = 0; i < n; i++) {
+      const cells = rows.nth(i).locator("td");
+      const totalText = (await cells.nth(totalCol).innerText()).trim();
+      if (!/^\d+$/.test(totalText)) continue;
+      const total = Number(totalText);
+      if (total < 1 || total > 4) continue;
+      small = { kv, total, cell: cells.nth(shareCol) };
+      break;
+    }
+    if (small) break;
+  }
+  if (small) {
+    const faded = small.cell.locator(".small-share");
+    expect((await faded.count()) === 1, `a match with ${small.total} ${small.kv} actions (1–4) must fade its Share cell with .small-share`);
+    const title = await faded.getAttribute("title");
+    expect(title === "Too few to read a share from", "the faded share should say why on hover: " + title);
+    const shareText = (await faded.innerText()).trim();
+    expect(/^\d+%$/.test(shareText), "the faded share should still show its share: " + shareText);
   }
 
   const impactCard = page.locator(".card", { hasText: "His impact on each match" }).first();
@@ -668,6 +691,8 @@ await check("actions led to tab reconciles and compares with the league", async 
   expect(await lostBtn.isDisabled(), "Lost within 3 actions should be disabled for crosses");
   const lostTitle = await lostBtn.getAttribute("title");
   expect(lostTitle && lostTitle.includes("Crosses (attempts)"), "the disabled toggle should say why: " + lostTitle);
+  const crossText = await leaders.innerText();
+  expect(crossText.includes("Not ranked: needs the event-minute pool and at least 10 crosses attempted"), "crosses under the minimum should name the threshold: " + crossText.slice(-240));
   const payload = await (await page.request.get(`${base}/api/player/${id}/outcomes?league=EPL`)).json();
   const crossLeaders = payload.baselines?.cross_shot_pct?.shot?.leaders || [];
   expect(crossLeaders.length > 0, "the demo world should have shot leaders for crosses");
@@ -703,6 +728,7 @@ await check("an event row without a match page has no report link", async () => 
     expect((await row.locator("a.link").count()) === 0, "a row without a match page should carry no Match report link");
     expect((await page.locator("table.data tbody tr a.link", { hasText: "Match report" }).count()) > 0, "rows with a match page should still link to it");
     await noBug();
+    expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
@@ -726,6 +752,7 @@ await check("actions led to tab empty state when no events", async () => {
     const link = page.locator("main a.btn", { hasText: "Open the Data page" });
     expect((await link.count()) === 1 && (await link.getAttribute("href")) === "#/data", "the empty state should link to the Data page");
     await noBug();
+    expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
