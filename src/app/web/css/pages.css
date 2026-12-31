@@ -628,7 +628,7 @@ ul.plain { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
 
 /* player: actions led to (match by match, impact, comparison and league leaders) */
 .segmented button:disabled { opacity: 0.45; cursor: not-allowed; }
-.small-share { opacity: 0.6; color: var(--ink-3); }
+.small-share { color: var(--ink-2); font-style: italic; }
 .table-total { padding: 10px 20px; border-top: 1px solid var(--line); color: var(--ink-3); background: var(--surface-2); line-height: 1.45; }
 table.data tbody tr.his-row, table.data tbody tr.his-row:hover { background: var(--accent-wash); }
 .his-place { margin: 0; color: var(--ink); font-weight: 650; }
