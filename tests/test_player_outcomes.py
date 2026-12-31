@@ -83,7 +83,7 @@ def test_impact_keeps_unknown_xg_blank_and_computes_shares():
     assert outcome_impact({"shots": 1, "shot_xg": 0.0, "shot_xg_known": 1}, tm)["xg"] == 0.0
 
     none = outcome_impact(pm, None)
-    assert (none["side_shots"], none["side_xg"], none["side_xg_known"]) == (0, None, 0)
+    assert (none["side_shots"], none["side_xg"], none["side_xg_known"]) == (None, None, None)
     assert (none["shot_share"], none["xg_share"]) == (None, None)
 
     zero_shots = outcome_impact(pm, {"shots": 0, "shot_xg": 0.0, "shot_xg_known": 0})
