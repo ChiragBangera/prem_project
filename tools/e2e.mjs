@@ -586,6 +586,150 @@ await check("profile actions card explains what followed each action", async () 
     page.off("request", onRequest);
   }
 });
+await check("actions led to tab reconciles and compares with the league", async () => {
+  const id = await eventPlayer();
+  expect(id != null, "no outfield player with event data in the demo world");
+  await go("/player/" + id);
+  await page.waitForSelector(".outcome-card .ob-breakdown", { timeout: 30000 });
+  const firstBreakdown = (await page.locator(".outcome-card .ob-breakdown").first().innerText()).trim();
+  expect(firstBreakdown.length > 0, "the profile should show a breakdown line");
+  await page.locator(".outcome-more").click();
+  await settled();
+  expect(page.url().includes("tab=outcomes"), "the card action should open the outcomes tab: " + page.url());
+  const selectedTab = page.locator(".tabs button[aria-selected='true']");
+  expect((await selectedTab.count()) === 1 && (await selectedTab.first().innerText()).includes("Actions led to"), "the Actions led to tab should be selected");
+  await page.waitForSelector(".outcome-card .ob-breakdown", { timeout: 30000 });
+  const tabBreakdowns = (await page.locator(".outcome-card .ob-breakdown").allInnerTexts()).map((t) => t.trim());
+  expect(tabBreakdowns.includes(firstBreakdown), "the tab should show the same breakdown as the profile: " + firstBreakdown + " | " + tabBreakdowns.join(" | "));
+  await noBug();
+
+  const matchCard = page.locator(".card", { hasText: "Match by match" }).first();
+  expect((await matchCard.locator("table.data tbody tr").count()) > 3, "the match-by-match table should list his matches");
+  expect((await matchCard.locator(".table-total").count()) === 1, "the match table should carry a season total");
+  const headers = (await matchCard.locator("thead tr:last-child th").allInnerTexts()).map((t) => t.trim().toLowerCase());
+  const totalCol = headers.findIndex((t) => t === "total");
+  expect(totalCol >= 0, "the match table should carry a Total column: " + headers.join(" | "));
+  // first row with event data (the newest match may not have any yet)
+  const rows = matchCard.locator("table.data tbody tr");
+  const rowCount = await rows.count();
+  let rowIdx = 0;
+  for (let i = 0; i < rowCount; i++) {
+    const t = (await rows.nth(i).locator("td").nth(totalCol).innerText()).trim();
+    if (/^\d[\d,]*$/.test(t)) { rowIdx = i; break; }
+  }
+  const totalCell = async () => (await rows.nth(rowIdx).locator("td").nth(totalCol).innerText()).trim();
+  const before = await totalCell();
+  await matchCard.locator("select").selectOption("carryprog_shot_pct");
+  await settled();
+  const after = await totalCell();
+  expect(/^\d[\d,]*$/.test(before) && /^\d[\d,]*$/.test(after), "the picked row should carry event totals: " + before + " -> " + after);
+  expect(after !== before, `changing the kind should change the Total cell (${before} -> ${after})`);
+  if ((await matchCard.locator(".small-share").count()) === 0) {
+    await matchCard.locator("select").selectOption("cross_shot_pct");
+    await settled();
+    if ((await matchCard.locator(".small-share").count()) === 0) {
+      await matchCard.locator("select").selectOption("carryprog_shot_pct");
+      await settled();
+    }
+  }
+
+  const impactCard = page.locator(".card", { hasText: "His impact on each match" }).first();
+  expect((await impactCard.locator(".tile").count()) === 4, "the impact card should carry four tiles");
+  const impactText = await impactCard.innerText();
+  expect(/known for \d+ of \d+|no xG yet/.test(impactText), "the impact card should say how much xG is known: " + impactText.slice(0, 300));
+  const impactHeaders = (await impactCard.locator("thead tr:last-child th").allInnerTexts()).map((t) => t.trim());
+  for (const h of ["Share of his side's shots", "Share of his side's known xG", "Shots (unique)"]) {
+    expect(impactHeaders.includes(h), `the impact table should carry the column "${h}": ${impactHeaders.join(" | ")}`);
+  }
+  expect((await impactCard.locator("table.data tbody tr").count()) > 3, "the impact table should list his matches");
+
+  const cmpCard = page.locator(".card", { hasText: "Compared with the league" }).first();
+  expect((await cmpCard.locator(".ref-strip").count()) >= 4, "the shot comparison should show at least four reference strips");
+  const cmpText = await cmpCard.innerText();
+  expect(/qualified \(min\. \d+ /.test(cmpText), "each comparison sentence should say how many qualified and the minimum attempts: " + cmpText.slice(0, 400));
+  expect(/best \d+% \(.+/.test(cmpText), "each comparison sentence should name the best player: " + cmpText.slice(0, 400));
+  await cmpCard.getByRole("button", { name: "Lost within 3 actions" }).click();
+  await settled();
+  expect(page.url().includes("oc=lost"), "the picked outcome should be in the address: " + page.url());
+  expect((await cmpCard.locator(".ref-strip").count()) === 4, "the lost view should show the four lost kinds");
+  expect(!(await cmpCard.innerText()).includes("Moves he was part of"), "the moves row has no lost view and should disappear");
+
+  const leaders = page.locator(".card", { hasText: "League leaders" }).first();
+  const leaderRows = await leaders.locator("table.data tbody tr").count();
+  expect(leaderRows >= 1 && leaderRows <= 10, "league leaders should show at most 10 rows: " + leaderRows);
+  // the kind picked in the match table carries over; put the leaders on the first kind where he qualifies so his place is shown
+  await leaders.locator("select").selectOption("progpass_shot_pct");
+  await settled();
+  const leaderText = await leaders.innerText();
+  expect((await leaders.locator(".his-row").count()) > 0 || /His place:/.test(leaderText), "the leaders table should mark his row or say his place: " + leaderText.slice(0, 200));
+  await leaders.locator("select").selectOption("cross_shot_pct");
+  await settled();
+  const lostBtn = leaders.getByRole("button", { name: "Lost within 3 actions" });
+  expect(await lostBtn.isDisabled(), "Lost within 3 actions should be disabled for crosses");
+  const lostTitle = await lostBtn.getAttribute("title");
+  expect(lostTitle && lostTitle.includes("Crosses (attempts)"), "the disabled toggle should say why: " + lostTitle);
+  const payload = await (await page.request.get(`${base}/api/player/${id}/outcomes?league=EPL`)).json();
+  const crossLeaders = payload.baselines?.cross_shot_pct?.shot?.leaders || [];
+  expect(crossLeaders.length > 0, "the demo world should have shot leaders for crosses");
+  const firstLeaderRow = await leaders.locator("table.data tbody tr").first().innerText();
+  expect(firstLeaderRow.includes(crossLeaders[0].name), `the leaders should show the shot view for crosses (${firstLeaderRow} vs ${crossLeaders[0].name})`);
+  await noBug();
+  expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+});
+await check("an event row without a match page has no report link", async () => {
+  const id = await eventPlayer();
+  expect(id != null, "no outfield player with event data in the demo world");
+  await fresh();
+  await page.route("**/api/player/*/outcomes*", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    if (body.available) {
+      const firstRow = (body.matches || []).find((r) => r.events && r.counters && r.impact);
+      if (firstRow) {
+        body.matches = [...body.matches, {
+          ...firstRow, i: 999, match_id: null, round: null, page: false, date: "2020-01-01",
+          opp: "No Link FC", opp_short: "NLF", events: true,
+          counters: { ...firstRow.counters }, impact: firstRow.impact,
+        }];
+      }
+    }
+    await route.fulfill({ json: body });
+  });
+  try {
+    await go(`/player/${id}?tab=outcomes`);
+    await page.waitForSelector("table.data tbody tr", { timeout: 30000 });
+    const row = page.locator("table.data tbody tr", { hasText: "No Link FC" }).first();
+    expect((await row.count()) === 1, "the extra event row should be listed");
+    expect((await row.locator("a.link").count()) === 0, "a row without a match page should carry no Match report link");
+    expect((await page.locator("table.data tbody tr a.link", { hasText: "Match report" }).count()) > 0, "rows with a match page should still link to it");
+    await noBug();
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
+await check("actions led to tab empty state when no events", async () => {
+  const id = await eventPlayer();
+  expect(id != null, "no outfield player with event data in the demo world");
+  await fresh();
+  await page.route("**/api/player/*/outcomes*", (route) => route.fulfill({ json: {
+    available: false,
+    reason: "No event data has been stored for this league and season yet. The Data page shows what is being fetched.",
+    scope: { league: "EPL", seasons: [2020], labels: ["2020/21"], note: null },
+    player: { name: "Test" },
+  } }));
+  try {
+    await go("/player/" + id);
+    await page.locator(".tabs button", { hasText: "Actions led to" }).click();
+    await settled();
+    const text = await bodyText();
+    expect(text.includes("No event data") && text.includes("Nothing to show yet"), "the empty state should explain why: " + text.slice(0, 300));
+    const link = page.locator("main a.btn", { hasText: "Open the Data page" });
+    expect((await link.count()) === 1 && (await link.getAttribute("href")) === "#/data", "the empty state should link to the Data page");
+    await noBug();
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
 
 console.log("Match: deep analytics");
 await check("match centre: momentum, the numbers of one half, passing, defending and line-ups", async () => {

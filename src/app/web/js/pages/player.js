@@ -19,6 +19,7 @@ import { MiniBars } from "../charts/mini.js";
 import { rememberVisit } from "../ui/palette.js";
 import { MapLab } from "../ui/maplab.js";
 import { PlayerTrend } from "./player-trend.js";
+import { PlayerOutcomes } from "./player-outcomes.js";
 import { careerNote, seasonTicks, xgGames } from "../lib/career.js";
 import { readBar } from "../lib/percentile.js";
 import { PlayerMoves } from "../ui/moves.js";
@@ -405,7 +406,7 @@ function PlayerView({ d, id, tab, span, setSpan }) {
   const dScope = d.scope;
   useEffect(() => { rememberVisit({ kind: "player", href: playerHref(id, { league: dScope.league, season: dScope.seasons?.length === 1 ? dScope.seasons[0] : scope.season }), label: p.name, sub: `${p.team} · ${detail.group_label}` }); }, [id]);
 
-  const tabs = [{ value: "profile", label: "Profile" }, { value: "trend", label: "Match trend" }, { value: "maps", label: "Maps" }, { value: "matches", label: "Match log" },
+  const tabs = [{ value: "profile", label: "Profile" }, { value: "outcomes", label: "Actions led to" }, { value: "trend", label: "Match trend" }, { value: "maps", label: "Maps" }, { value: "matches", label: "Match log" },
     ...(detail.running?.available ? [{ value: "running", label: "Running", count: detail.running.matches.length }] : []),
     { value: "finishing", label: "Finishing and shots", count: (detail.shots || []).length }, { value: "seasons", label: "Seasons", count: detail.career.length }, { value: "similar", label: "Similar players" }];
   const mapSeason = dScope.seasons?.length === 1 ? dScope.seasons[0] : scope.season;
@@ -452,6 +453,7 @@ function PlayerView({ d, id, tab, span, setSpan }) {
       ${/* how he was classified is reference, not a finding: it closes the page */""}
       <${RoleFacts} d=${detail} ctx=${metaState.catalog} />
     </div>` : null}
+    ${tab === "outcomes" ? html`<${PlayerOutcomes} id=${id} profile=${d} />` : null}
     ${tab === "trend" ? html`<${PlayerTrend} id=${id} league=${dScope.league} defaultSeason=${mapSeason} career=${detail.career_own ? detail.career : []} group=${p.group} groupLabel=${detail.group_label} catalog=${metaState.catalog} />` : null}
     ${tab === "maps" ? html`<${PlayerMaps} id=${id} league=${dScope.league} season=${mapSeason} />` : null}
     ${tab === "matches" ? html`<${PlayerMatches} id=${id} league=${dScope.league} season=${mapSeason} />` : null}
@@ -474,7 +476,7 @@ export default function Player({ params }) {
   const seasons = span > 1 && resolved ? Array.from({ length: span }, (_, i) => resolved - i) : undefined;
   const q = useApi(`/api/player/${id}`, { league, season: seasons ? undefined : season, seasons });
   useEffect(() => { const s = q.data?.scope?.seasons; if (s?.length === 1) setResolved(s[0]); }, [q.data?.scope?.seasons?.join()]);
-  const tab = ["trend", "maps", "matches", "running", "finishing", "seasons", "similar"].includes(query.tab) ? query.tab : "profile";
+  const tab = ["outcomes", "trend", "maps", "matches", "running", "finishing", "seasons", "similar"].includes(query.tab) ? query.tab : "profile";
   useDocumentTitle(q.data?.detail?.player?.name || "Player");
   return html`<${Async} q=${q}>${(d) => html`<${PlayerView} d=${d} id=${id} tab=${tab} span=${span} setSpan=${(v) => setQuery({ span: v === "1" ? null : v })} />`}</${Async}>`;
 }
