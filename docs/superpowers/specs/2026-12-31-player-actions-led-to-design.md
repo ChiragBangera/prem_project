@@ -75,7 +75,7 @@ One shared definition list, used by the Profile card, the new tab and the baseli
 | Progressive passes | `prog` | `prog_shot` | `prog_lost` | `progpass_shot_pct` | 15 | no |
 | Progressive carries | `carry_prog` | `carry_prog_shot` | `carry_prog_lost` | `carryprog_shot_pct` | 15 | yes |
 | Take-ons won | `takeons_won` | `takeons_won_shot` | `takeons_won_lost` | `takeon_shot_pct` | 8 | no |
-| Crosses | `crosses` | `crosses_shot` | — | `cross_shot_pct` | 10 | no |
+| Crosses (attempts) | `crosses` | `crosses_shot` | — | `cross_shot_pct` | 10 | no |
 | Final-third entries | `f3_entry` | `f3_entry_shot` | — | `f3entry_shot_pct` | 15 | yes |
 | Moves he was part of | `mv_in` | `mv_shot_in` | — (`mv_lost` & `mv_broken` are separate move endpoints) | `move_shot_pct` | 50 | no |
 | Progressive passes + carries | `prog + carry_prog` | `prog_shot + carry_prog_shot` | `prog_lost + carry_prog_lost` | `progact_shot_pct` | 20 | carries estimated |
@@ -90,7 +90,9 @@ For each action kind with `n > 0`:
 - `other` = `n − shot − lost` when `lost` is counted, else `n − shot`.
 - `shot` and `lost` are disjoint by construction. Shares are `shot / n`, `lost / n`, `other / n` (percentages rounded to
   whole numbers in the UI).
-- A kind with `n = 0` is omitted from bars/baselines (same as the card today).
+- A kind with `n = 0` is omitted from the Profile bars (same as the card today). The "Compared with the league"
+  comparison rows still list every defined kind for the selected view (all seven in the shot view, four in the lost
+  view), showing `–` / "no {unit} yet" for a kind he has none of, so every baseline stays visible.
 - A kind with `n < 5` is drawn faded / marked "too few to read shares" (existing `OutcomeBars` rule).
 
 Moves: `mv_in` moves he took part in; `mv_shot_in` of those came to a shot; `mv_lost` moves that ended with him losing
@@ -186,8 +188,11 @@ The bar's **length is how often he did it (volume)**; its parts are what followe
   - Take-ons won: `3 total — 0 came to a shot · 2 lost within 3 actions · 1 neither` (faded, "too few to read shares")
   - Crosses (attempts): `5 total — 1 came to a shot (20%) · 4 did not come to a shot (80%)`
   - Final-third entries (estimate): `90 total — 13 came to a shot (14%) · 77 did not come to a shot (86%)`
-  - The existing right-hand percentile (`55th pct`) stays; its tooltip says "higher than X% of role peers with enough
-    event data".
+  - The existing right-hand percentile (`55th pct`) stays; its tooltip says "higher than X% of role peers with
+    enough event data". When the baseline block is present, the percentile shown for a row (and for the moves row) is
+    the baseline's qualified percentile (`baselines[key].shot.his.pct`), which is `null` when he is below the event
+    pool, minimum attempts or an 8-peer role pool — even if the dataset's own `full_pct` has a value. Older cached
+    payloads without baselines fall back to the item's existing `pct`.
 - **Combined lead** rewritten: `Of 164 progressive passes and carries: 29 (18%) were in a move that came to a shot ·
   54 (33%) were followed by his side losing the ball within three more actions · 81 (49%) were in moves that did
   neither.` Keep the existing `n >= 20` guard: the sentence is shown only when there are at least 20 combined progressive
@@ -216,8 +221,10 @@ i.e. the span selector), so totals reconcile with the Profile card. Fetches `/ap
 opened; local pickers live in the URL (`ok` for action kind, `oc` for comparison outcome).
 
 1. **Summary card** — the shared `OutcomeCard` (same wording, breakdown and baselines as the Profile card) plus a
-   coverage line: `Event data covers X of his Y appearances with a stored match page (Z without event data are shown as
-   "no event data").`
+   coverage line: `Event data covers X of his Y appearances (Z without event data are shown as "no event data").`
+   where X/Y are rostered appearances with/without event data; when event-only rows exist (gold matches with no
+   stored/changed roster line for him) the line adds `Plus N matches from the event log without a stored lineup page.`
+   Unlinked event matches have no match report link.
 2. **Match by match — what his actions led to** — kind picker: progressive passes, progressive carries, take-ons won,
    crosses (attempts), final-third entries, combined progressive passes + carries. Sortable `DataTable`, one row per
    match: Date, Opponent (home/away), Result, Min, Total, Came to a shot, Share, Lost within 3 actions (where counted),
@@ -237,8 +244,9 @@ opened; local pickers live in the URL (`ok` for action kind, `oc` for comparison
      once (a corner won and the corner taken can be two moves to one shot).
    - `Moves he lost`, `Opponents' moves he ended`, match report link.
    Rows without event data shown muted with `no event data`. Season totals reconcile with the tiles.
-4. **Compared with the league** — `Came to a shot` / `Lost within 3 actions` toggle (`oc`), one row per kind (shot
-   view: all seven kinds including moves; lost view: prog passes, carries, combined, take-ons won):
+4. **Compared with the league** — `Came to a shot` / `Lost within 3 actions` toggle (`oc`), one row per defined kind
+   (shot view: all seven kinds including moves; lost view: prog passes, carries, combined, take-ons won; kinds he has
+   none of still appear with `–`):
    - label, his volume/share (`24 of 125 · 19%`), percentile among role peers where the registry has one (shot shares
      and combined lost), or "not ranked" when below the event pool/minimum attempts; qualified kinds without a
      registered lost percentile show no percentile, only the raw rank in the leaders card;
@@ -250,8 +258,9 @@ opened; local pickers live in the URL (`ok` for action kind, `oc` for comparison
      22 of 50) · 286 qualified (min. 15)`; "not enough qualified players" when a pool is under 8 (independently for
      role and league).
 5. **League leaders** — kind picker (the six action kinds) + outcome toggle; when a shot-only kind (crosses, final-
-   third entries) is selected the lost option is disabled with a title saying lost within 3 actions is not counted for
-   that kind, and the shot view is shown. Sortable table of the top 10 qualified league players: Rank, Player (link to
+   third entries) is selected the lost option renders disabled (existing `Segmented` gains disabled-option support)
+   with a title saying lost within 3 actions is not counted for that kind, and the shot view is shown. Sortable table
+   of the top 10 qualified league players: Rank, Player (link to
    profile preserving league, the latest selected season and span), Team, Role, Share, Volume (`24 of 125`). Current
    player's row highlighted when in the top 10, otherwise a separated `His place` row shows his raw rank among
    qualified players, share and volume; if he is not qualified, or the league pool is under 8, say so. Note under the
@@ -301,14 +310,18 @@ Pure functions (no I/O):
   - `event_of(fixture_id)` → `None` or `{counters, impact}` for the gold row of that fixture;
   - `event_games`: extra event-only rows supplied by the workbench for gold games the appearance list does not cover
     (linked to a fixture where the page/roster lacked him, or unlinked to any fixture), each carrying `{match_id
-    (int|None), date, opp, opp_short, home, gf, ga, result, minutes, counters, impact}`. Unlinked rows have
-    `match_id: None`, so the UI shows no match report link; their score/date/opponent come from gold + the club alias.
+    (int|None), round (int|None), page (bool), date, opp, opp_short, home, gf, ga, result, minutes, counters,
+    impact}`. Unlinked rows have `match_id: None`, so the UI shows no match report link; their score/date/opponent come
+    from gold + the club alias. `round` and `page` come from the full season fixture when linked.
+  - The workbench's event backbone is **every stored gold match** (`events.match_ids(code, s)` → `events.gold`) that
+    has a row for his WhoScored id with `min > 0` **or any `OUTCOME_COUNTERS` non-zero** — not `agg["players"][wid]
+    ["log"]`, which omits zero-minute rows that still contribute counters. Rows with neither are dropped.
   - Rows keep `events: false, counters: null, impact: null` for appearances without event data. Output rows: `{i,
     season, match_id, round, date, opp, opp_short, home, gf, ga, result, minutes, page, events, counters, impact}` plus
-    `totals` (sum of counters over event rows) returned alongside for tests. Workbench drops gold rows with no minutes
-    and no outcome counters (unused substitutes do not contribute outcome counts). Multi-season scopes call it per
-    season and concatenate (each row carries `season`). Scope summary uses `row["ev_c"]`/`full_pct` so it matches the
-    Profile card, and tests assert the per-match event counters sum to `ev_c`.
+    `totals` (sum of counters over event rows) returned alongside for tests. Multi-season scopes call it per season,
+    concatenate and re-index `i` 0..n-1 across the whole scope (seasons ascending, rows chronological inside each).
+    Scope summary uses `row["ev_c"]`/`full_pct` so it matches the Profile card, and tests assert the per-match event
+    counters sum to `ev_c`.
 
 ### 7.2 Workbench `PlayerPage.outcomes(...)` and API
 
@@ -322,21 +335,27 @@ Pure functions (no I/O):
     `(*wb.seasons.version(*[(code, s) for s in want]), *(self.events.version(code, s) for s in want),
     *(wb.running.version(code, s) for s in want), self.repo.epochs.get("match", 0), wb.ages.roster_version())`
     (so manual links, new matches, match pages, gold/silver versions, season refreshes and roles invalidate it);
+  - `player_id` is canonicalised once with `wb.fill.current_id(code, want[-1], player_id)` before the dataset lookup;
+    every season's `info["players"].get(player_id)` uses that canonical id (works for OFFSET players too).
   - `compute()` (worker thread) per season: `info = wb.links.for_season(ls)`; if `info` is None or
     `info["players"].get(player_id)` is None the season has no event data for him; else build `xg_of =
-    xg_reader(info, wb.matchbook.pages(ls))` (Understat match pages only; cached per match so the xG match runs once),
-    `event_of(fixture_id)` = gold row for his `wid` → `{counters, impact}` where `impact` merges `outcome_impact(pm,
-    tm)` from `movestats.player_moves` / `team_moves` (on `events.silver`, same match, team name =
-    `match.teams[me["tm"]]["name"]`) with `moves/moves_shot/moves_lost/moves_broken` from his gold counters, and build
-    `event_games` from `info["agg"]["players"][wid]["log"]` for gold games not covered by an appearance (dropping
-    zero-minute rows with no outcome counters); extra event rows use fixture metadata from `info["all_fixtures"]` when
-    present, else gold `date`/`teams`/`score` + `info["alias"]`; call `build_match_outcomes` per season and
-    concatenate;
+    xg_reader(info, wb.matchbook.pages(ls))` (Understat match pages only). Per gold match: find his gold row; compute
+    the xG map once (`xg_map = xg_of(match)`) and pass the same closure (`lambda m: xg_map`) to both
+    `movestats.player_moves([(0, match)], wid, xg_of=...)` and `movestats.team_moves([match],
+    match.teams[me["tm"]]["name"], xg_of=...)`; `impact` merges `outcome_impact(pm, tm)` with
+    `moves/moves_shot/moves_lost/moves_broken` from his gold counters. Join by fixture id using
+    `info["all_fixtures"]` and the completed `ls.fixtures` by id (since `links.for_season` unwraps `ls.base`):
+    `event_of(fixture_id)` serves appearance fixtures from the gold row; gold games not covered by an appearance become
+    `event_games` (same metadata rules; unlinked games use gold `tm`/`teams`/`score`/`date` + `info["alias"]`/`ML.club`).
+    Event minutes stay fractional in rows; only coverage sums are rounded. Multi-season rows are concatenated and
+    re-indexed.
   - returns `scope` (league, league_name, seasons, labels, note, coverage, ev_pool_minutes), `player` (id, name, team,
     group, group_label, pool_n, minutes=ev_minutes, matches=ev_matches, in_pool, ev_in_pool, seasons), `kinds` (public
     action-kind definitions with counter-name lists for the frontend), `summary` (`outcome_breakdown(ev_c, full_pct)` +
-    `impact: sum_impact(event impacts)`), `matches`, `baselines`, `coverage` (`appearances`, `events`, `no_events`,
-    `pages`, `minutes` = sum of event-row minutes); outer wrapper adds `meta`.
+    `impact: sum_impact(event impacts)`), `matches`, `baselines`, `coverage` (`appearances` = rostered appearance rows,
+    `roster_events` = those with events, `no_events` = those without, `event_only` = event rows not in the roster
+    list, `events` = all event rows, `pages` = appearance rows with a stored/rebuilt page, `minutes` = sum of event
+    rows' event minutes, rounded 1 dp); outer wrapper adds `meta`.
   - `available: false` with a specific `reason` (and `matches: []`) when no event data is stored for the scope, he
     could not be linked to it, or he has no event matches; `meta`/`scope`/`player` are still returned; no exception for
     the empty case.
@@ -413,6 +432,13 @@ Pure functions (no I/O):
   endpoint returns `available: false` with reason.
 - Played matches without event data: listed as `no event data`, excluded from totals/shares, never zero; coverage line
   states how many.
+- Gold matches with no roster line for him (missing/rebuilt page or unlinked fixture) still appear as event rows with
+  the event date (and no match report link when unlinked), so per-match counters still sum to `ev_c`; zero-minute gold
+  rows that carry outcome counters are included in the backbone too. Coverage distinguishes rostered appearances from
+  event-only rows.
+- Profile percentiles shown beside the bars come from the qualified baseline (`baselines[key].shot.his.pct`) when
+  baselines are present, so a player outside the event pool / minimum attempts / 8-peer role pool shows no percentile;
+  older payloads without baselines fall back to the item's stored `pct`.
 - No stored Understat xG for some/all shots: sums with `known for N of M`; no xG → blank/`no xG yet`; xG share `–` when
   not computable.
 - Player below event pool or minimum attempts: raw numbers still shown; no percentile/rank; "below the minimum" note.
