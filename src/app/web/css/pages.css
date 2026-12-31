@@ -594,10 +594,37 @@ ul.plain { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
 
 /* player: what his actions led to */
 .outcome-card { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 20px 32px; align-items: start; }
-.outcome-side { display: grid; gap: 12px; }
-.outcome-lead { margin: 0; font-size: var(--fs-md, 15px); }
+.outcome-side { display: grid; gap: 12px; min-width: 0; }
+.outcome-lead { margin: 0; font-size: var(--fs-md, 15px); line-height: 1.5; }
 .outcome-lead b { font-size: 1.5em; margin-right: 4px; }
+.outcome-lines { display: grid; gap: 8px; }
+.outcome-stat { margin: 0; font-size: var(--fs-sm); line-height: 1.45; }
+.outcome-stat .num { font-weight: 650; }
+.outcome-moves { display: grid; gap: 2px; }
+.outcome-subline { margin: 0; line-height: 1.4; }
+.outcome-pct { color: var(--ink-3); white-space: nowrap; }
+.outcome-note { margin: 0; line-height: 1.45; }
+.outcome-coverage { margin: 0; line-height: 1.4; }
+.outcome-more { justify-self: start; padding: 0; border: 0; background: none; cursor: pointer; font: inherit; font-size: var(--fs-sm); text-align: left; }
+.outcome-more:hover { text-decoration: underline; }
+.outcome-more:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: var(--r-sm); }
+
+/* reference strip: one measure against the role's band, median and best */
+.ref-strip { display: grid; gap: 4px; margin-top: 8px; }
+.ref-track { position: relative; height: 14px; border-radius: 7px; background: var(--surface-3); }
+.ref-band { position: absolute; top: 0; bottom: 0; z-index: 0; background: var(--line-2); opacity: 0.55; border-radius: 2px; }
+.ref-median { position: absolute; top: -2px; bottom: -2px; z-index: 1; width: 2px; margin-left: -1px; background: var(--ink-2); border-radius: 1px; }
+.ref-best { position: absolute; top: 50%; z-index: 2; width: 8px; height: 8px; margin: -4px 0 0 -4px; box-sizing: border-box; border-radius: 50%; background: var(--surface); border: 2px solid var(--ink-2); }
+.ref-him { position: absolute; top: 50%; z-index: 3; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); }
+.ref-scale { display: flex; justify-content: space-between; line-height: 1; }
+.ref-caption { margin: 0; line-height: 1.4; }
 @media (max-width: 900px) { .outcome-card { grid-template-columns: 1fr; } }
+@media (max-width: 560px) {
+  .ref-track { height: 16px; }
+  .ref-him { width: 12px; height: 12px; margin: -6px 0 0 -6px; }
+  .ref-best { width: 10px; height: 10px; margin: -5px 0 0 -5px; }
+  .outcome-more { width: 100%; }
+}
 
 /* ---- Data page: one grid, a column per source; the stored-data bars; and a list of folded parts ---- */
 .upd-top { display: grid; gap: 12px; padding: 14px 20px 18px; }

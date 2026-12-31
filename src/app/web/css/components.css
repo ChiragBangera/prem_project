@@ -406,8 +406,14 @@ kbd { font: 600 var(--fs-2xs) var(--font); border: 1px solid var(--line-2); bord
 .ob-lostnum { white-space: nowrap; }
 .ob-num { text-align: right; white-space: nowrap; }
 .ob-pct { text-align: right; color: var(--ink-2); white-space: nowrap; }
+.ob-row.detailed { gap: 3px 12px; }
+.ob-breakdown, .ob-baseline { grid-column: 1 / -1; line-height: 1.4; }
+.ob-breakdown { margin-top: 1px; }
+.ob-baseline { color: var(--ink-3); }
 @media (max-width: 560px) {
   .ob-row { grid-template-columns: 1fr auto; gap: 4px 10px; }
   .ob-track { grid-column: 1 / -1; grid-row: 2; }
   .ob-pct { display: none; }
+  .ob-row.detailed { gap: 4px 10px; }
+  .ob-row.detailed .ob-breakdown, .ob-row.detailed .ob-baseline { text-align: left; white-space: normal; }
 }
