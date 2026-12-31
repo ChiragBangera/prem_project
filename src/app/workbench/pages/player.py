@@ -23,6 +23,7 @@ from app.errors import AppError, DataUnavailable, NotFound
 from app.events import maps as event_maps
 from app.events import movestats
 from app.events.possessions import build_possessions, led_to_shot
+from app.events.silver import Match
 from app.insights.core import dicts, rank
 from app.analytics.metrics import GROUP_LABELS
 from app.data.models import LeagueSeason, PlayerSeason
@@ -301,7 +302,7 @@ class PlayerPage(Part):
                 completed = {f.id: f for f in ls.fixtures}
                 appeared = {f.id for f, _side, _page, entry in his_matches(player_id, ls, pages) if entry is not None}
                 event_games: list[dict] = []
-                serve = None
+                serve: Callable[[int], dict | None] | None = None
                 if info is not None and wid is not None:
                     xg_of = xg_reader(info, self.matchbook.pages(ls))
                     records: dict[int, dict] = {}
@@ -324,10 +325,15 @@ class PlayerPage(Part):
                             xg_map = xg_of(match)
                             moves = build_possessions(match)
                             led = led_to_shot(moves)
-                            pm = movestats.player_moves([(0, match)], wid, xg_of=lambda _m, xg_map=xg_map: xg_map,
-                                                        moves_of=lambda _m, moves=moves, led=led: (moves, led))
-                            tm = movestats.team_moves([match], match.teams[me["tm"]]["name"], xg_of=lambda _m, xg_map=xg_map: xg_map,
-                                                      moves_of=lambda _m, moves=moves, led=led: (moves, led))
+
+                            def moves_of(_m: Match, moves=moves, led=led) -> tuple[list, list]:
+                                return moves, led
+
+                            def xg_for(_m: Match, xg_map=xg_map) -> dict[int, float]:
+                                return xg_map
+
+                            pm = movestats.player_moves([(0, match)], wid, xg_of=xg_for, moves_of=moves_of)
+                            tm = movestats.team_moves([match], match.teams[me["tm"]]["name"], xg_of=xg_for, moves_of=moves_of)
                             impact = {**outcome_impact(pm, tm), **moves_fields}
                         else:
                             impact = {**moves_fields, "shots": None, "xg": None, "xg_known": None, "side_shots": None, "side_xg": None,
@@ -376,7 +382,8 @@ class PlayerPage(Part):
                                 "result": result, "minutes": c.get("min", 0),
                                 "counters": records[game]["counters"], "impact": records[game]["impact"],
                             })
-                built = build_match_outcomes(player_id, ls, pages, event_of=serve or _no_event, event_games=event_games)
+                built = build_match_outcomes(player_id, ls, pages,
+                                             event_of=serve if serve is not None else _no_event, event_games=event_games)
                 season_rows = built["rows"]
                 roster = [m for m in season_rows if m["match_id"] is not None and m["match_id"] in appeared]
                 roster_events = sum(1 for m in roster if m["events"])
