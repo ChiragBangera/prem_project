@@ -120,7 +120,8 @@ def _team_index(m: Match, team: str) -> int | None:
     return next((i for i, t in enumerate(m.teams) if t["name"] == team), None)
 
 
-def team_moves(matches: Iterable[Match], team: str, *, xg_of: XgOf | None = None) -> dict:
+def team_moves(matches: Iterable[Match], team: str, *, xg_of: XgOf | None = None,
+               moves_of: Callable[[Match], tuple[list, list]] | None = None) -> dict:
     """A team's moves over these matches: how they ended, by where and how they began; where the ball was lost; who lost it most and
     who took it off the opponents most.
 
@@ -145,8 +146,11 @@ def team_moves(matches: Iterable[Match], team: str, *, xg_of: XgOf | None = None
         games += 1
         for p in m.players:
             names.setdefault(p["id"], p["name"])
-        moves = build_possessions(m)
-        led = led_to_shot(moves)
+        if moves_of is not None:
+            moves, led = moves_of(m)
+        else:
+            moves = build_possessions(m)
+            led = led_to_shot(moves)
         xg = xg_of(m) if xg_of is not None else {}
         seen: set[int] = set()
         for move, shot, at_shot in zip(moves, led, _shot_events(moves, led), strict=True):
@@ -200,7 +204,8 @@ def team_moves(matches: Iterable[Match], team: str, *, xg_of: XgOf | None = None
     }
 
 
-def player_moves(matches: Iterable[tuple[int, Match]], player: int, *, xg_of: XgOf | None = None) -> dict:
+def player_moves(matches: Iterable[tuple[int, Match]], player: int, *, xg_of: XgOf | None = None,
+                 moves_of: Callable[[Match], tuple[list, list]] | None = None) -> dict:
     """One player's part in his side's moves over these ``(index, match)`` pairs: how many he was in and how many came to a shot,
     every place he lost the ball (and how), and every place he took it off the other side.
 
@@ -220,8 +225,11 @@ def player_moves(matches: Iterable[tuple[int, Match]], player: int, *, xg_of: Xg
             continue
         games += 1
         tm = me["tm"]
-        moves = build_possessions(m)
-        led = led_to_shot(moves)
+        if moves_of is not None:
+            moves, led = moves_of(m)
+        else:
+            moves = build_possessions(m)
+            led = led_to_shot(moves)
         xg = xg_of(m) if xg_of is not None else {}
         seen: set[int] = set()
         seen_kind: set[tuple[str, int]] = set()

@@ -680,6 +680,80 @@ def test_outcomes_memo_invalidates_when_match_epoch_changes(events_client):
         wb.repo.epochs["match"] = wb.repo.epochs.get("match", 0) + 1
 
 
+def test_outcomes_keep_gold_counters_when_silver_is_missing(events_client):
+    picked, _ = qualified(events_client)
+    wb = events_client.app.state.wb
+    first = outcomes(events_client, picked["id"])
+    assert first.status_code == 200
+    before = first.json()
+    assert before["available"] is True
+    before_rows = [m for m in before["matches"] if m["events"]]
+    assert before_rows
+    original_silver = wb.events.silver
+
+    def no_silver(*_args, **_kwargs):
+        return None
+
+    try:
+        wb.events.silver = no_silver
+        wb.repo.epochs["match"] = wb.repo.epochs.get("match", 0) + 1
+        second = outcomes(events_client, picked["id"])
+        assert second.status_code == 200
+        after = second.json()
+        assert after["available"] is True
+        after_rows = [m for m in after["matches"] if m["events"]]
+        assert [(m["season"], m["match_id"], m["date"], m["counters"]) for m in after_rows] == [
+            (m["season"], m["match_id"], m["date"], m["counters"]) for m in before_rows]
+        for m in after_rows:
+            imp = m["impact"]
+            assert imp["moves"] == m["counters"].get("mv_in", 0)
+            assert imp["moves_shot"] == m["counters"].get("mv_shot_in", 0)
+            assert imp["moves_lost"] == m["counters"].get("mv_lost", 0)
+            assert imp["moves_broken"] == m["counters"].get("mv_broken", 0)
+            for key in ("shots", "xg", "xg_known", "side_shots", "side_xg", "side_xg_known", "shot_share", "xg_share"):
+                assert imp[key] is None
+        assert after["summary"]["items"] == before["summary"]["items"]
+        assert after["summary"]["combined"] == before["summary"]["combined"]
+        for key in ("moves", "lost", "broken"):
+            assert after["summary"][key] == before["summary"][key]
+        _assert_summary_matches(after["matches"], after["summary"])
+        assert after["summary"]["impact"]["matches"] == len(after_rows)
+        assert after["summary"]["impact"]["shots"] == 0 and after["summary"]["impact"]["xg"] is None
+    finally:
+        wb.events.silver = original_silver
+        wb.repo.epochs["match"] = wb.repo.epochs.get("match", 0) + 1
+
+
+def test_outcomes_build_possessions_once_per_event_match(events_client, monkeypatch):
+    import app.workbench.pages.player as player_module
+    from app.events import movestats as ms
+
+    picked, _ = qualified(events_client)
+    wb = events_client.app.state.wb
+    original = player_module.build_possessions
+    calls = []
+
+    def counting(match):
+        calls.append(match.game)
+        return original(match)
+
+    def must_not_rebuild(_match):
+        raise AssertionError("movestats should use the prebuilt moves")
+
+    monkeypatch.setattr(player_module, "build_possessions", counting)
+    monkeypatch.setattr(ms, "build_possessions", must_not_rebuild)
+    monkeypatch.setattr(ms, "led_to_shot", must_not_rebuild)
+    wb.repo.epochs["match"] = wb.repo.epochs.get("match", 0) + 1
+    got = outcomes(events_client, picked["id"])
+    assert got.status_code == 200
+    body = got.json()
+    assert body["available"] is True
+    event_rows = [m for m in body["matches"] if m["events"]]
+    assert event_rows and len(calls) == len(event_rows)
+    assert len(set(calls)) == len(calls)
+    _assert_summary_matches(body["matches"], body["summary"])
+
+
 def test_outcomes_route_refuses_unknown_player_and_bad_params(events_client):
     picked, _ = qualified(events_client)
     assert outcomes(events_client, 999999999).status_code == 404

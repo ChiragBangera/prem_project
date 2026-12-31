@@ -83,6 +83,32 @@ def test_where_shots_went_in_the_goal_for_a_team_a_player_and_what_was_faced():
     assert M.goal_mouth([(0, m)], M.Selection(player=2)) == {"for": [], "against": []}
 
 
+def test_precomputed_moves_match_the_default_path_and_are_used_once_per_match(monkeypatch):
+    from app.events.possessions import led_to_shot
+
+    m = match()
+    moves = build_possessions(m)
+    led = led_to_shot(moves)
+    default_team = MS.team_moves([m], "Reds")
+    default_player = MS.player_moves([(0, m)], 2)
+    calls = []
+
+    def moves_of(match):
+        calls.append(match)
+        return moves, led
+
+    def must_not_build(_match):
+        raise AssertionError("build_possessions/led_to_shot should not run when moves_of is given")
+
+    monkeypatch.setattr(MS, "build_possessions", must_not_build)
+    monkeypatch.setattr(MS, "led_to_shot", must_not_build)
+    assert MS.team_moves([m], "Reds", moves_of=moves_of) == default_team
+    assert calls == [m]
+    calls.clear()
+    assert MS.player_moves([(0, m)], 2, moves_of=moves_of) == default_player
+    assert calls == [m]
+
+
 def test_the_xg_of_the_shots_moves_came_to_is_understats_and_unknown_is_not_zero():
     from types import SimpleNamespace as Shot
 

@@ -22,6 +22,7 @@ from app.analytics.team import squad_rows
 from app.errors import AppError, DataUnavailable, NotFound
 from app.events import maps as event_maps
 from app.events import movestats
+from app.events.possessions import build_possessions, led_to_shot
 from app.insights.core import dicts, rank
 from app.analytics.metrics import GROUP_LABELS
 from app.data.models import LeagueSeason, PlayerSeason
@@ -317,13 +318,20 @@ class PlayerPage(Part):
                             continue
                         match = self.events.silver(code, s, game)
                         me = match.by_id.get(wid) if match is not None else None
-                        if match is None or me is None:
-                            continue
-                        xg_map = xg_of(match)
-                        pm = movestats.player_moves([(0, match)], wid, xg_of=lambda _m, xg_map=xg_map: xg_map)
-                        tm = movestats.team_moves([match], match.teams[me["tm"]]["name"], xg_of=lambda _m, xg_map=xg_map: xg_map)
-                        impact = {**outcome_impact(pm, tm), "moves": c.get("mv_in", 0), "moves_shot": c.get("mv_shot_in", 0),
-                                  "moves_lost": c.get("mv_lost", 0), "moves_broken": c.get("mv_broken", 0)}
+                        moves_fields = {"moves": c.get("mv_in", 0), "moves_shot": c.get("mv_shot_in", 0),
+                                        "moves_lost": c.get("mv_lost", 0), "moves_broken": c.get("mv_broken", 0)}
+                        if match is not None and me is not None:
+                            xg_map = xg_of(match)
+                            moves = build_possessions(match)
+                            led = led_to_shot(moves)
+                            pm = movestats.player_moves([(0, match)], wid, xg_of=lambda _m, xg_map=xg_map: xg_map,
+                                                        moves_of=lambda _m, moves=moves, led=led: (moves, led))
+                            tm = movestats.team_moves([match], match.teams[me["tm"]]["name"], xg_of=lambda _m, xg_map=xg_map: xg_map,
+                                                      moves_of=lambda _m, moves=moves, led=led: (moves, led))
+                            impact = {**outcome_impact(pm, tm), **moves_fields}
+                        else:
+                            impact = {**moves_fields, "shots": None, "xg": None, "xg_known": None, "side_shots": None, "side_xg": None,
+                                      "side_xg_known": None, "shot_share": None, "xg_share": None}
                         records[game] = {"counters": dict(c), "impact": impact}
                         kept[game] = (rec, gold)
                     game_fixture = {game: f.id for game, f in info["all_fixtures"].items()}
