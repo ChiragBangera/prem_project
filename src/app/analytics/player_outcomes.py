@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
+import numpy as np
+
+from app.analytics.players import applies
 from app.metrics.player import PLAYER_METRICS
 
 _METRICS_BY_KEY = {m.key: m for m in PLAYER_METRICS}
@@ -94,3 +99,161 @@ def outcome_breakdown(counts: dict, pct: dict | None = None) -> dict:
         "pct": pct.get("move_shot_pct"), "lost_pctile": pct.get("movelost90"), "broken_pctile": pct.get("movebroken90"),
     }
     return {"items": items, "combined": combined, "moves": moves, "lost": lost, "broken": broken, "moves_summary": moves_summary}
+
+
+def outcome_impact(pm: dict, tm: dict | None) -> dict:
+    """A player's moves in one match and his side's totals: shots, known xG and their shares."""
+    shots = int(pm.get("shots") or 0)
+    xg_known = int(pm.get("shot_xg_known") or 0)
+    xg = pm.get("shot_xg") if xg_known else None
+    side_shots = int(tm.get("shots") or 0) if tm is not None else 0
+    side_xg_known = int(tm.get("shot_xg_known") or 0) if tm is not None else 0
+    side_xg = tm.get("shot_xg") if tm is not None and side_xg_known else None
+    shot_share = round(shots / side_shots, 4) if side_shots > 0 else None
+    xg_share = None
+    if xg_known and tm is not None and side_xg_known and tm.get("shot_xg") is not None and tm["shot_xg"] > 0 and pm.get("shot_xg") is not None:
+        xg_share = round(pm["shot_xg"] / tm["shot_xg"], 4)
+    return {
+        "shots": shots, "xg": xg, "xg_known": xg_known, "side_shots": side_shots, "side_xg": side_xg,
+        "side_xg_known": side_xg_known, "shot_share": shot_share, "xg_share": xg_share,
+    }
+
+
+def sum_impact(impacts: Sequence[dict]) -> dict:
+    """Sum match impacts first, then compute the shares from the summed totals."""
+    impacts = list(impacts)
+    shots = sum(int(i.get("shots") or 0) for i in impacts)
+    xg_known = sum(int(i.get("xg_known") or 0) for i in impacts)
+    side_shots = sum(int(i.get("side_shots") or 0) for i in impacts)
+    side_xg_known = sum(int(i.get("side_xg_known") or 0) for i in impacts)
+    xg_sum = sum(float(i["xg"]) for i in impacts if i.get("xg_known") and i.get("xg") is not None)
+    side_xg_sum = sum(float(i["side_xg"]) for i in impacts if i.get("side_xg_known") and i.get("side_xg") is not None)
+    xg = round(xg_sum, 2) if xg_known else None
+    side_xg = round(side_xg_sum, 2) if side_xg_known else None
+    shot_share = round(shots / side_shots, 4) if side_shots > 0 else None
+    xg_share = round(xg_sum / side_xg_sum, 4) if xg_known and side_xg_known and side_xg_sum > 0 else None
+    return {
+        "matches": len(impacts), "shots": shots, "xg": xg, "xg_known": xg_known, "side_shots": side_shots,
+        "side_xg": side_xg, "side_xg_known": side_xg_known, "shot_share": shot_share, "xg_share": xg_share,
+    }
+
+
+def _baseline_view(rows: Sequence[dict], spec: dict, group: str, player_id: int, *, lost: bool, minimum_peers: int, top: int) -> dict:
+    metric_key = spec["lost_metric"] if lost and spec["lost_metric"] else spec["metric_key"]
+    metric = _METRICS_BY_KEY[metric_key]
+    min_n = metric.min_den
+    total_names = spec["counters"]["total"]
+    num_names = spec["counters"]["lost" if lost else "shot"]
+    volume_key = "lost" if lost else "shot"
+
+    qualified: list[dict] = []
+    for r in rows:
+        counts = r.get("ev_c")
+        if not counts or not r.get("ev_in_pool") or not applies(metric, r.get("group")):
+            continue
+        n = _count(counts, total_names)
+        if n < min_n:
+            continue
+        num = _count(counts, num_names)
+        raw = num / n
+        qualified.append({
+            "raw": raw,
+            "entry": {
+                "id": r.get("id"), "name": r.get("name", ""), "team": r.get("team", ""), "group": r.get("group"),
+                "n": n, "value": round(raw, 3), volume_key: num,
+            },
+        })
+
+    if lost:
+        league_sorted = sorted(qualified, key=lambda item: (item["raw"], item["entry"]["name"], item["entry"]["id"]))
+    else:
+        league_sorted = sorted(qualified, key=lambda item: (-item["raw"], item["entry"]["name"], item["entry"]["id"]))
+    role_sorted = [item for item in league_sorted if item["entry"]["group"] == group]
+
+    def pool(items: list[dict]) -> dict | None:
+        if not items or len(items) < minimum_peers:
+            return None
+        p25, median, p75 = np.percentile([item["raw"] for item in items], (25, 50, 75))
+        return {
+            "n": len(items), "p25": round(float(p25), 3), "median": round(float(median), 3),
+            "p75": round(float(p75), 3), "best": dict(items[0]["entry"]),
+        }
+
+    role_pool, league_pool = pool(role_sorted), pool(league_sorted)
+
+    ranks: list[int] = []
+    pos = 0
+    while pos < len(league_sorted):
+        end = pos + 1
+        while end < len(league_sorted) and league_sorted[end]["raw"] == league_sorted[pos]["raw"]:
+            end += 1
+        ranks.extend([pos + 1] * (end - pos))
+        pos = end
+
+    his_row = next((r for r in rows if r.get("id") == player_id), None)
+    his_counts = his_row.get("ev_c") if his_row is not None else None
+    n = _count(his_counts or {}, total_names)
+    num = _count(his_counts or {}, num_names)
+    raw = num / n if n else None
+    qualified_his = bool(
+        his_row is not None and his_counts and his_row.get("ev_in_pool") and applies(metric, his_row.get("group")) and n >= min_n
+    )
+    if qualified_his and league_pool is not None:
+        if lost:
+            rank = 1 + sum(1 for item in league_sorted if item["raw"] < raw)
+        else:
+            rank = 1 + sum(1 for item in league_sorted if item["raw"] > raw)
+    else:
+        rank = None
+    pct_key = metric_key if not lost or spec["lost_metric"] else None
+    pct = None
+    if qualified_his and role_pool is not None and pct_key is not None:
+        pct = (his_row.get("full_pct") or {}).get(pct_key)
+    his = {
+        "n": n, "num": num, "value": round(raw, 3) if raw is not None else None,
+        "qualified": qualified_his, "rank": rank, "pct": pct,
+    }
+    view = {"his": his, "role": role_pool, "league": league_pool}
+    if top > 0 and league_pool is not None:
+        leaders = []
+        for j in range(min(top, len(league_sorted))):
+            entry = dict(league_sorted[j]["entry"])
+            entry["rank"] = ranks[j]
+            entry["is_player"] = entry["id"] == player_id
+            leaders.append(entry)
+        view["leaders"] = leaders
+    return view
+
+
+def outcome_baselines(rows: Sequence[dict], group: str, player_id: int, *, minimum_peers: int = 8, top: int = 10) -> dict:
+    """Qualified league and role baselines for every outcome kind, shot and lost views."""
+    out: dict[str, dict] = {}
+    for spec in KINDS:
+        shot = _baseline_view(rows, spec, group, player_id, lost=False, minimum_peers=minimum_peers, top=top)
+        lost = (
+            _baseline_view(rows, spec, group, player_id, lost=True, minimum_peers=minimum_peers, top=top)
+            if spec["counters"]["lost"] is not None else None
+        )
+        out[spec["key"]] = {
+            "key": spec["key"], "label": spec["label"], "unit": spec["unit"], "estimate": spec["estimate"],
+            "min_attempts": int(_METRICS_BY_KEY[spec["metric_key"]].min_den), "shot": shot, "lost": lost,
+        }
+    return out
+
+
+def public_kinds() -> list[dict]:
+    """The action kinds (not moves) with their counters as JSON-native lists, for the frontend."""
+    out = []
+    for spec in KINDS:
+        if not spec["action"]:
+            continue
+        counters = spec["counters"]
+        out.append({
+            "key": spec["key"], "label": spec["label"], "unit": spec["unit"], "estimate": spec["estimate"],
+            "min_attempts": int(_METRICS_BY_KEY[spec["metric_key"]].min_den),
+            "counters": {
+                "total": list(counters["total"]), "shot": list(counters["shot"]),
+                "lost": None if counters["lost"] is None else list(counters["lost"]),
+            },
+        })
+    return out
