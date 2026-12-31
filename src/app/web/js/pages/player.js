@@ -12,7 +12,7 @@ import { Icon } from "../lib/icons.js";
 import { helpFor } from "../lib/help.js";
 import { Async, Badge, Button, Card, DataNotices, EmptyState, Field, Info, Insights, Notice, PageHead, SearchBox, Segmented, Select, Stat, Star, Switch, Tabs, Delta, useDocumentTitle, teamHref, playerHref, matchHref, metricValue } from "../ui/common.js";
 import { DataTable } from "../ui/table.js";
-import { OutcomeBars, PercentileBars } from "../charts/bars.js";
+import { PercentileBars } from "../charts/bars.js";
 import { ShotBoard } from "../ui/shotboard.js";
 import { GoalsDistribution } from "../charts/dist.js";
 import { MiniBars } from "../charts/mini.js";
@@ -23,6 +23,7 @@ import { careerNote, seasonTicks, xgGames } from "../lib/career.js";
 import { readBar } from "../lib/percentile.js";
 import { PlayerMoves } from "../ui/moves.js";
 import { PlayerGoalMouth } from "../ui/goalmouth.js";
+import { OutcomeCard } from "../ui/outcomes.js";
 import { SORTS, describeSort, nextSort, orderMetrics } from "../lib/metrictable.js";
 
 function Avatar({ name, size = 52 }) {
@@ -127,31 +128,6 @@ function EventNote({ ev }) {
   if (!ev) return null;
   if (!ev.available) return html`<${Notice} icon="info">No event data is stored for him in this view, so the metrics that need it (passing, duels, carries, pressing, goalkeeping detail) are blank, never zero. They appear by themselves as event data is fetched: see the Data page.</${Notice}>`;
   return html`<p class="xsmall muted">Event metrics rest on ${plural(ev.matches, "match", "matches")} and ${int(ev.minutes)} minutes of event data, ranked among the ${ev.pool_n} players of his role who have it${ev.in_pool ? "" : ". He has fewer than " + ev.pool_minutes + " minutes of it, so those rankings are pulled toward the average"}.</p>`;
-}
-
-/** Volume beside end product: each kind of forward action, split into the ones whose move came to a shot and the ones whose move did not. */
-function Outcomes({ d }) {
-  const o = d.outcomes;
-  if (!o || !o.items.length) return null;
-  const peers = `${d.group_label.toLowerCase()}s`;
-  const per90 = (n) => (d.events?.minutes ? nf((n * 90) / d.events.minutes, 1) : "–");
-  const moves = o.items.find((x) => x.key === "move_shot_pct");
-  const prog = o.items.filter((x) => x.key === "progpass_shot_pct" || x.key === "carryprog_shot_pct");
-  const n = prog.reduce((a, x) => a + x.n, 0), shot = prog.reduce((a, x) => a + x.shot, 0);
-  return html`<${Card} title="What his actions led to" sub=${`Each bar is how often he did it in ${plural(d.events.matches, "match", "matches")} with event data. The solid part is the times the move then came to a shot (or won a corner, free kick or penalty that did).`}>
-    <div class="outcome-card">
-      <${OutcomeBars} rows=${o.items.filter((x) => x.key !== "move_shot_pct").map((x) => ({ ...x, note: x.estimate ? "(estimate)" : "" }))} peers=${peers} />
-      <div class="outcome-side">
-        ${n >= 20 ? html`<p class="outcome-lead"><b class="num">${Math.round((shot / n) * 100)}%</b> of his ${n} progressive passes and carries were in a move that came to a shot.</p>` : null}
-        <dl class="kv">
-          ${moves ? html`<dt>Moves he was part of</dt><dd class="num">${int(moves.n)} <span class="muted">· ${Math.round((moves.shot / moves.n) * 100)}% came to a shot${moves.pct != null ? ` (${ordinal(Math.round(moves.pct))} pct)` : ""}</span></dd>` : null}
-          <dt>Moves that ended with him losing the ball</dt><dd class="num">${o.lost} <span class="muted">· ${per90(o.lost)} per 90</span></dd>
-          <dt>Opponents' moves he ended</dt><dd class="num">${o.broken} <span class="muted">· ${per90(o.broken)} per 90</span></dd>
-        </dl>
-        <p class="xsmall muted">The percentile beside a bar compares that share with other ${peers}. A low share is not a verdict: a pass can be the right one and the next player can still waste it. Carries are estimated from the order of events.</p>
-      </div>
-    </div>
-  </${Card}>`;
 }
 
 function RoleFacts({ d, ctx }) {
@@ -470,7 +446,7 @@ function PlayerView({ d, id, tab, span, setSpan }) {
             tip: html`<${Tip} title=${x.label} sub=${readBar(x, `${detail.group_label.toLowerCase()}s`) || `${detail.group_label}s with enough minutes`} rows=${[{ label: "Value", value: metricValue(x, x.value) }, { label: "Percentile", value: x.pct == null ? "–" : Math.round(x.pct) }, { label: "Rank", value: x.rank ? `${x.rank} of ${p.pool_n}` : "–" }]} />` }))} />` : html`<${EmptyState} compact title="Not ranked" text="Goalkeepers and players under the minute threshold are not ranked." />`}
         </${Card}>
       </div>
-      <${Outcomes} d=${detail} />
+      <${OutcomeCard} o=${detail.outcomes} events=${detail.events} groupLabel=${detail.group_label} onOpen=${() => setQuery({ tab: "outcomes" })} />
       <${EventNote} ev=${detail.events} />
       ${detail.blocks.length ? html`<${AllMetrics} blocks=${detail.blocks} group=${detail.group_label.toLowerCase()} catalog=${metaState.catalog} pool=${{ n: p.pool_n, minutes: dScope.pool_minutes, league: dScope.league_name }} onTrend=${(k) => setQuery({ tab: "trend", tm: k })} />` : null}
       ${/* how he was classified is reference, not a finding: it closes the page */""}

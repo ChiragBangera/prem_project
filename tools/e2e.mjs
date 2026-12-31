@@ -500,6 +500,13 @@ await check("manager stints render as a table when managers.json has them", asyn
 });
 
 console.log("Player");
+const eventPlayer = async () => {
+  const ps = await (await fetch(`${base}/api/players?leagues=EPL&min_minutes=1`)).json();
+  const rows = ps.rows || [];
+  const row = rows.find((r) => r.group !== "GK" && r.ev_minutes > 0 && r.ev_in_pool)
+    || rows.find((r) => r.group !== "GK" && r.ev_minutes > 0);
+  return row ? row.id : null;
+};
 await check("profile, every-metric search, maps, match log, finishing, similar players", async () => {
   await go("/player/100844");
   expect((await page.locator(".pbar").count()) >= 6, "percentile bars missing");
@@ -541,6 +548,43 @@ await check("the percentile bars say who he is compared with and what a bar mean
   expect((await page.locator(".pbars .pbar-axis").count()) === 1, "the profile card should carry the scale (lowest, typical, best)");
   const card = await page.locator(".card", { hasText: "Against attackers" }).first().innerText();
   expect(/better than \d+ of every 100/.test(card), "the card should say what a number means: " + card.slice(0, 200));
+});
+await check("profile actions card explains what followed each action", async () => {
+  const id = await eventPlayer();
+  expect(id != null, "no outfield player with event data in the demo world");
+  const outcomeCalls = [];
+  const onRequest = (r) => {
+    const u = new URL(r.url());
+    if (u.pathname.startsWith("/api/player/") && u.pathname.endsWith("/outcomes")) outcomeCalls.push(u.pathname);
+  };
+  page.on("request", onRequest);
+  try {
+    await go("/player/" + id);
+    await page.waitForSelector(".outcome-card .ob-breakdown", { timeout: 30000 });
+    const text = await page.locator(".card", { hasText: "What his actions led to" }).first().innerText();
+    expect(/\d+ total — \d+ came to a shot(?: \(\d+%\))?/.test(text), "each row should say its breakdown: " + text.slice(0, 500));
+    expect(text.includes("lost within 3 actions"), "the breakdown should use the lost within 3 actions wording");
+    expect(/length is how often|how often he did it/.test(text), "the card should say the bar's length is how often he did it");
+    const baselines = await page.locator(".outcome-card .ob-baseline").allInnerTexts();
+    expect(baselines.some((b) => /Typical \w+ \d+% · Best in league \d+% \(.+\)/.test(b)), "each row should show its role and league baseline: " + baselines.slice(0, 3).join(" | "));
+    const baselineTitle = await page.locator(".outcome-card .ob-baseline").first().getAttribute("title");
+    expect(baselineTitle && baselineTitle.includes("min."), "the baseline should explain its qualification on hover: " + baselineTitle);
+    if ((await page.locator(".outcome-lead").count()) > 0) {
+      expect(/Of \d+ progressive passes and carries: \d+ \(\d+%\) were in a move that came to a shot/.test(text), "the combined sentence should explain progressive passes and carries");
+    }
+    const side = await page.locator(".outcome-side").innerText();
+    expect(/Moves he was part of: [\d,]+ — [\d,]+ came to a shot \(\d+%/.test(side), "the sidebar should say what moves he was part of led to: " + side.slice(0, 300));
+    expect(/per 90 of event minutes/.test(side), "the sidebar should give per-90 rates of event minutes");
+    expect(text.includes("Came to a shot is what the move did next"), "the visible note should explain what came to a shot means");
+    const more = page.locator(".outcome-more");
+    expect((await more.count()) === 1 && (await more.innerText()).includes("Match by match and league comparison"), "the card should link to the match-by-match tab");
+    expect((await more.evaluate((el) => el.tagName)) === "BUTTON", "the profile card action should be a button");
+    expect(outcomeCalls.length === 0, "the profile should not request /outcomes before the tab opens: " + outcomeCalls.join(", "));
+    await noBug();
+    expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+  } finally {
+    page.off("request", onRequest);
+  }
 });
 
 console.log("Match: deep analytics");
