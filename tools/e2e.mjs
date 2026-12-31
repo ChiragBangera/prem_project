@@ -1189,8 +1189,12 @@ await check("match trend: metric, quick picks, colouring, season and the match r
   // the demo world stores last season after every league's current one, so on a fresh start it is not there yet: wait until it is
   // (polled here, not in waitForFunction: Playwright does not wait for a promise that a page function returns)
   for (const deadline = Date.now() + 420000; ; await page.waitForTimeout(3000)) {
-    const stored = await (await page.request.get(`${base}/api/player/100844/trend?league=EPL&season=2025`)).json();
-    if (stored.available === true) break;
+    let stored = null;
+    try {
+      // a slow runner can take longer than the request context's 30s default to answer while the demo feed writes last season's pages
+      stored = await (await page.request.get(`${base}/api/player/100844/trend?league=EPL&season=2025`, { timeout: 120000 })).json();
+    } catch (_) { /* timed out while still filling in: the loop polls again until the deadline */ }
+    if (stored?.available === true) break;
     expect(Date.now() < deadline, "the demo world never stored last season's matches");
   }
   await page.locator("main select[aria-label='Season']").selectOption("2025");
