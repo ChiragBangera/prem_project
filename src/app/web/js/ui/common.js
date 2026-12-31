@@ -135,7 +135,7 @@ export function Segmented({ options, value, onChange, label, small }) {
   return html`<div class=${cls("segmented", small && "sm")} role="group" aria-label=${label}>
     ${options.map((o) => {
       const opt = typeof o === "string" ? { value: o, label: o } : o;
-      return html`<button type="button" key=${opt.value} aria-pressed=${String(opt.value === value)} onClick=${() => onChange(opt.value)} title=${opt.title}>${opt.label}</button>`;
+      return html`<button type="button" key=${opt.value} disabled=${opt.disabled} title=${opt.title} aria-pressed=${String(opt.value === value)} onClick=${() => !opt.disabled && onChange(opt.value)}>${opt.label}</button>`;
     })}
   </div>`;
 }

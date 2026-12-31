@@ -626,6 +626,33 @@ ul.plain { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
   .outcome-more { width: 100%; }
 }
 
+/* player: actions led to (match by match, impact, comparison and league leaders) */
+.segmented button:disabled { opacity: 0.45; cursor: not-allowed; }
+.small-share { opacity: 0.6; color: var(--ink-3); }
+.table-total { padding: 10px 20px; border-top: 1px solid var(--line); color: var(--ink-3); background: var(--surface-2); line-height: 1.45; }
+table.data tbody tr.his-row, table.data tbody tr.his-row:hover { background: var(--accent-wash); }
+.his-place { margin: 0; color: var(--ink); font-weight: 650; }
+.leaders-foot { display: grid; gap: 4px; }
+.leaders-foot p { margin: 0; line-height: 1.45; }
+.impact-body { padding: 16px 20px 14px; }
+.impact-tiles { margin: 0; }
+.cmp-rows { display: grid; }
+.cmp-row { display: grid; grid-template-columns: minmax(0, 1.2fr) auto minmax(0, auto); gap: 4px 16px; align-items: baseline; padding: 14px 0; border-top: 1px solid var(--line); }
+.cmp-row:first-child { border-top: 0; padding-top: 0; }
+.cmp-label { font-weight: 600; min-width: 0; }
+.cmp-his { color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cmp-pct { min-width: 0; max-width: 300px; color: var(--ink-3); font-size: var(--fs-sm); white-space: normal; text-align: right; font-variant-numeric: tabular-nums; line-height: 1.35; overflow-wrap: anywhere; }
+.cmp-row .ref-strip { grid-column: 1 / -1; margin-top: 2px; max-width: 680px; }
+.cmp-sentence { grid-column: 1 / -1; margin: 0; line-height: 1.45; }
+.cmp-note { margin: 14px 0 0; line-height: 1.45; }
+@media (max-width: 640px) {
+  .cmp-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .cmp-label, .cmp-his, .cmp-pct { grid-column: 1; }
+  .cmp-his { white-space: normal; }
+  .cmp-pct { max-width: none; text-align: left; }
+  .cmp-row .ref-strip { max-width: none; }
+}
+
 /* ---- Data page: one grid, a column per source; the stored-data bars; and a list of folded parts ---- */
 .upd-top { display: grid; gap: 12px; padding: 14px 20px 18px; }
 .upd-plan summary { cursor: pointer; color: var(--ink-2); }
