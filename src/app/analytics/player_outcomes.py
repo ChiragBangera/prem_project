@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Callable, Sequence
 
 import numpy as np
 
+from app.analytics.player_trend import his_matches
 from app.analytics.players import applies
+from app.data.models import LeagueSeason, MatchPage
 from app.metrics.player import PLAYER_METRICS
 
 _METRICS_BY_KEY = {m.key: m for m in PLAYER_METRICS}
@@ -257,3 +260,50 @@ def public_kinds() -> list[dict]:
             },
         })
     return out
+
+
+def build_match_outcomes(
+    player_id: int, ls: LeagueSeason, pages: dict[int, MatchPage], *,
+    event_of: Callable[[int], dict | None], event_games: Sequence[dict] = (),
+) -> dict:
+    """One row per appearance and event-only match, chronologically, with his event counters summed over the event rows."""
+    rows: list[dict] = []
+    for f, side, page, entry in his_matches(player_id, ls, pages):
+        if entry is None:
+            continue
+        ev = event_of(f.id)
+        gf, ga = (f.hg, f.ag) if side == "h" else (f.ag, f.hg)
+        result = None if gf is None or ga is None else "w" if gf > ga else "l" if gf < ga else "d"
+        rows.append({
+            "i": 0, "season": ls.season, "match_id": f.id, "round": f.round, "date": f.date,
+            "opp": f.away if side == "h" else f.home,
+            "opp_short": f.away_short if side == "h" else f.home_short,
+            "home": side == "h", "gf": gf, "ga": ga, "result": result, "minutes": entry.minutes,
+            "page": page is not None, "events": ev is not None,
+            "counters": dict(ev["counters"]) if ev is not None else None,
+            "impact": dict(ev["impact"]) if ev is not None else None,
+        })
+
+    for game in event_games:
+        counters = game.get("counters")
+        impact = game.get("impact")
+        rows.append({
+            "i": 0, "season": ls.season, "match_id": game.get("match_id"), "round": game.get("round"),
+            "date": game.get("date"), "opp": game.get("opp"), "opp_short": game.get("opp_short"),
+            "home": game.get("home"), "gf": game.get("gf"), "ga": game.get("ga"),
+            "result": game.get("result"), "minutes": game.get("minutes"),
+            "page": bool(game.get("page", False)), "events": True,
+            "counters": dict(counters) if counters is not None else None,
+            "impact": dict(impact) if impact is not None else None,
+        })
+
+    rows.sort(key=lambda r: (r["date"] or "", r["match_id"] or 0))
+    for i, row in enumerate(rows):
+        row["i"] = i
+
+    totals: dict = defaultdict(int)
+    for row in rows:
+        if row["events"]:
+            for key, value in (row["counters"] or {}).items():
+                totals[key] += value
+    return {"rows": rows, "totals": dict(totals)}

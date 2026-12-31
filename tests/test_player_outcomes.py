@@ -1,19 +1,24 @@
 import json
 
 import numpy as np
+import pytest
 
 from app.analytics.player_detail import outcomes as detail_outcomes
 from app.analytics.player_outcomes import (
     KINDS_BY_KEY,
+    build_match_outcomes,
     outcome_baselines,
     outcome_breakdown,
     outcome_impact,
     public_kinds,
     sum_impact,
 )
+from app.data.normalize import normalize_league
 from app.events import movestats
 
+from .conftest import raw_league
 from .events_kit import AWAY, counters, end, ev, gold, silver
+from .test_player_trend import BO, CY, bo_pages, cy_pages
 
 COUNTS = {
     "prog": 125, "prog_shot": 24, "prog_lost": 43, "carry_prog": 39, "carry_prog_shot": 5, "carry_prog_lost": 11,
@@ -295,3 +300,82 @@ def test_public_kinds_lists_action_kinds_with_min_attempts():
     assert by_key["cross_shot_pct"]["counters"]["lost"] is None
     assert by_key["cross_shot_pct"]["label"] == "Crosses (attempts)"
     assert json.loads(json.dumps(kinds)) == kinds
+
+
+@pytest.fixture(scope="module")
+def league():
+    return normalize_league(raw_league(played=True), "EPL", 2025)
+
+
+C_1000 = {"prog": 8, "prog_shot": 2, "carry_prog": 3, "crosses": 1}
+I_1000 = {"shots": 2, "xg": 0.5, "xg_known": 1, "side_shots": 9, "side_xg": 1.2, "side_xg_known": 3, "shot_share": 0.2222, "xg_share": 0.4167}
+C_1006 = {"prog": 1, "prog_shot": 0, "mv_in": 2}
+I_1006 = {"shots": 0, "xg": None, "xg_known": 0, "side_shots": 10, "side_xg": None, "side_xg_known": 0, "shot_share": 0.0, "xg_share": None}
+C_UNLINKED = {"prog": 4.5, "prog_shot": 2, "takeons_won": 1}
+I_UNLINKED = {"shots": 1, "xg": 0.3, "xg_known": 1, "side_shots": 8, "side_xg": 1.1, "side_xg_known": 2, "shot_share": 0.125, "xg_share": 0.2727}
+
+
+def test_match_rows_keep_appearances_without_events_and_sum_event_counters(league):
+    pages = {fid: bo_pages()[fid] for fid in (1000, 1002, 1006)}
+    events = {1000: {"counters": dict(C_1000), "impact": dict(I_1000)}}
+    event_games = [
+        {
+            "match_id": 1006, "round": 4, "page": True, "date": "2025-09-06", "opp": "Alpha FC", "opp_short": "ALP",
+            "home": False, "gf": 1, "ga": 0, "result": "w", "minutes": 90.5, "counters": dict(C_1006), "impact": dict(I_1006),
+        },
+        {
+            "match_id": None, "round": None, "page": False, "date": "2025-09-01", "opp": "Delta Town", "opp_short": "Del",
+            "home": True, "gf": 1, "ga": 0, "result": "w", "minutes": 90, "counters": dict(C_UNLINKED), "impact": dict(I_UNLINKED),
+        },
+    ]
+    before_events, before_games = events[1000], [dict(g) for g in event_games]
+
+    got = build_match_outcomes(BO, league, pages, event_of=events.get, event_games=event_games)
+    rows = got["rows"]
+    assert [r["match_id"] for r in rows] == [1000, 1002, None, 1006]
+    assert [r["i"] for r in rows] == [0, 1, 2, 3]
+    assert all(r["season"] == 2025 for r in rows)
+    assert all(isinstance(r["minutes"], (int, float)) for r in rows)
+    assert all(r["result"] in ("w", "l", "d", None) for r in rows)
+    assert 1004 not in [r["match_id"] for r in rows]
+
+    first, bench, unlinked, linked = rows
+    assert (first["events"], first["page"], first["counters"], first["impact"]) == (True, True, C_1000, I_1000)
+    assert (first["opp"], first["opp_short"], first["home"], first["gf"], first["ga"], first["result"]) == ("Delta Town", "DEL", True, 0, 1, "l")
+    assert (bench["events"], bench["page"], bench["counters"], bench["impact"], bench["minutes"]) == (False, True, None, None, 30)
+    assert (unlinked["match_id"], unlinked["page"], unlinked["round"], unlinked["events"], unlinked["opp"]) == (None, False, None, True, "Delta Town")
+    assert (unlinked["opp_short"], unlinked["counters"], unlinked["impact"]) == ("Del", C_UNLINKED, I_UNLINKED)
+    assert (linked["match_id"], linked["page"], linked["round"], linked["events"], linked["minutes"]) == (1006, True, 4, True, 90.5)
+    assert (linked["counters"], linked["impact"]) == (C_1006, I_1006)
+
+    assert got["totals"] == {"prog": 13.5, "prog_shot": 4, "carry_prog": 3, "crosses": 1, "mv_in": 2, "takeons_won": 1}
+    assert events[1000] == before_events and event_games == before_games
+
+
+def test_builder_handles_player_with_no_appearances(league):
+    got = build_match_outcomes(BO, league, {}, event_of=lambda _fid: None)
+    assert got == {"rows": [], "totals": {}}
+
+
+def test_builder_lists_a_transferred_players_matches_from_both_clubs(league):
+    events = {
+        1003: {"counters": {"prog": 5, "carry_prog": 2}, "impact": dict(I_1000)},
+        1011: {"counters": {"prog": 3, "takeons_won": 1}, "impact": dict(I_1006)},
+    }
+    got = build_match_outcomes(CY, league, cy_pages(), event_of=events.get)
+    rows = got["rows"]
+    assert [r["match_id"] for r in rows] == [1003, 1004, 1007, 1011]
+    assert [r["i"] for r in rows] == [0, 1, 2, 3]
+    assert [r["round"] for r in rows] == [2, 3, 4, 6]
+    assert [(r["home"], r["opp"], r["opp_short"], r["gf"], r["ga"], r["result"], r["minutes"], r["events"]) for r in rows] == [
+        (False, "Delta Town", "DEL", 0, 0, "d", 90, True),
+        (False, "Alpha FC", "ALP", 1, 1, "d", 90, False),
+        (False, "Beta United", "BET", 0, 1, "l", 60, False),
+        (True, "Delta Town", "DEL", 2, 0, "w", 90, True),
+    ]
+    assert all(r["page"] is True for r in rows)
+    assert rows[1]["counters"] is None and rows[1]["impact"] is None
+    assert rows[2]["counters"] is None and rows[2]["impact"] is None
+    assert rows[0]["counters"] == {"prog": 5, "carry_prog": 2} and rows[0]["impact"] == I_1000
+    assert rows[3]["counters"] == {"prog": 3, "takeons_won": 1} and rows[3]["impact"] == I_1006
+    assert got["totals"] == {"prog": 8, "carry_prog": 2, "takeons_won": 1}
