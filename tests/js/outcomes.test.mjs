@@ -4,7 +4,7 @@ import {
   countOf, normalizeItem, kindCounts, breakdownText, combinedText, pctText, sharePct,
   xgText, xgKnownText, summaryForKind, niceAxisMax, stripPositions, viewOf,
   baselineLine, baselineTitle, qualificationText, leaderVolume, baselineSentence,
-  hisText, qualifiedNote, posLabel, groupNoun, groupPlural,
+  hisText, entryShareText, qualifiedNote, posLabel, groupNoun, groupPlural,
 } from "../../src/app/web/js/lib/outcomes.js";
 
 const shotBaseline = {
@@ -82,7 +82,7 @@ test("normalizeItem fills legacy fields without mutating the item", () => {
     n: 10, shot: 2, lost: 1, other: 7, shot_share: 0.9, lost_share: 0.1, other_share: 0,
   }), {
     n: 10, shot: 2, lost: 1, other: 7, shot_share: 0.9, lost_share: 0.1, other_share: 0,
-    shotShare: 0.9, lostShare: 0.1, otherShare: 0,
+    shotShare: 0.2, lostShare: 0.1, otherShare: 0.7,
   });
 
   assert.deepEqual(normalizeItem({ n: 0, shot: 0, lost: null }), {
@@ -112,7 +112,7 @@ test("kindCounts computes single, combined, no-lost and missing-counter kinds", 
     prog: 100, carry_prog: 64, prog_shot: 20, carry_prog_shot: 9,
     prog_lost: 30, carry_prog_lost: 24,
   }), {
-    n: 164, shot: 29, lost: 54, other: 81, shotShare: 0.1768, lostShare: 0.3293, otherShare: 0.4939,
+    n: 164, shot: 29, lost: 54, other: 81, shotShare: 29 / 164, lostShare: 54 / 164, otherShare: 81 / 164,
   });
 
   const noLostKind = { counters: { total: ["crosses"], shot: ["crosses_shot"], lost: null } };
@@ -153,7 +153,15 @@ test("breakdownText writes exact breakdown lines and respects the small-sample r
   );
   assert.equal(
     breakdownText({ n: 10, shot: 2, lost: null, shot_share: 0.25, other_share: 0.75 }),
-    "10 total — 2 came to a shot (25%) · 8 did not come to a shot (75%)",
+    "10 total — 2 came to a shot (20%) · 8 did not come to a shot (80%)",
+  );
+  assert.equal(
+    breakdownText({ n: 31, shot: 2, lost: null, shot_share: 0.065, other_share: 0.935 }),
+    "31 total — 2 came to a shot (6%) · 29 did not come to a shot (94%)",
+  );
+  assert.equal(
+    breakdownText({ n: 31, shot: 2, lost: 3, other: 26, shot_share: 0.065, lost_share: 0.097, other_share: 0.838 }),
+    "31 total — 2 came to a shot (6%) · 3 lost within 3 actions (10%) · 26 neither (84%)",
   );
 });
 
@@ -168,6 +176,10 @@ test("combinedText guards n >= 20 and writes the exact combined sentence", () =>
   assert.equal(
     combinedText({ n: 20, shot: 5, lost: 5 }),
     "Of 20 progressive passes and carries: 5 (25%) were in a move that came to a shot · 5 (25%) were followed by his side losing the ball within three more actions · 10 (50%) were in moves that did neither.",
+  );
+  assert.equal(
+    combinedText({ n: 31, shot: 2, lost: 3, other: 26, shot_share: 0.065, lost_share: 0.097, other_share: 0.838 }),
+    "Of 31 progressive passes and carries: 2 (6%) were in a move that came to a shot · 3 (10%) were followed by his side losing the ball within three more actions · 26 (84%) were in moves that did neither.",
   );
 });
 
@@ -396,17 +408,56 @@ test("baselineSentence writes the full comparison sentence and handles missing p
 test("hisText shows volume and share, or a dash with no actions", () => {
   assert.equal(hisText(shotBaseline.shot, shotBaseline), "24 of 125 · 19%");
   assert.equal(hisText(lostBaseline.lost, lostBaseline), "54 of 164 · 33%");
+  assert.equal(hisText({ his: { n: 31, num: 2, value: 0.065 } }, shotBaseline), "2 of 31 · 6%");
   assert.equal(hisText({ his: { n: 0, num: 0, value: null } }, shotBaseline), "–");
   assert.equal(hisText(null, shotBaseline), "–");
+  assert.equal(entryShareText({ n: 31, shot: 2, value: 0.065 }), "6%");
+  assert.equal(entryShareText({ n: 31, lost: 3, value: 0.097 }), "10%");
+
+  const rounded = {
+    ...shotBaseline,
+    shot: {
+      ...shotBaseline.shot,
+      league: {
+        ...shotBaseline.shot.league,
+        best: { id: 4, name: "Boundary", team: "Team", group: "ATT", n: 31, value: 0.065, shot: 2 },
+      },
+    },
+  };
+  assert.equal(baselineLine(rounded, { groupLabel: "Midfielder" }), "Typical midfielder 16% · Best in league 6% (Boundary)");
+  assert.ok(baselineSentence(rounded, { groupLabel: "Midfielder" }).includes("best 6% (Boundary, 2 of 31)"));
+  assert.ok(baselineTitle(rounded, { groupLabel: "Midfielder" }).includes("League leader: Boundary, Team, 6%, 2 of 31 progressive passes"));
 });
 
 test("qualifiedNote explains missing data and qualification, and is null when qualified", () => {
   const baseline = { unit: "progressive passes", min_attempts: 15 };
-  assert.equal(qualifiedNote({ his: { n: 125, qualified: true } }, baseline), null);
+  const role = { n: 10, median: 0.1, best: { n: 20, shot: 4 } };
+  assert.equal(qualifiedNote({ his: { n: 125, qualified: true }, role }, baseline), null);
+  assert.equal(qualifiedNote({ his: { n: 125, qualified: true }, role }, baseline), null);
   assert.equal(qualifiedNote({ his: { n: 0, qualified: false } }, baseline), "no progressive passes yet");
   assert.equal(qualifiedNote({ his: { n: 0, qualified: true } }, baseline), "no progressive passes yet");
   assert.equal(
-    qualifiedNote({ his: { n: 10, qualified: false } }, baseline),
+    qualifiedNote({ his: { n: 10, qualified: false, role_applies: true, in_pool: true, meets_min: false }, role }, baseline),
+    "not ranked: needs at least 15 progressive passes",
+  );
+  assert.equal(
+    qualifiedNote({ his: { n: 20, qualified: false, role_applies: true, in_pool: false, meets_min: true }, role }, baseline),
+    "not ranked: needs more event minutes (event-minute pool)",
+  );
+  assert.equal(
+    qualifiedNote({ his: { n: 20, qualified: false, role_applies: false, in_pool: false, meets_min: true }, role }, baseline),
+    "not ranked: this role is not ranked here",
+  );
+  assert.equal(
+    qualifiedNote({ his: { n: 20, qualified: true, role_applies: true, in_pool: true, meets_min: true, pct: null }, role }, baseline),
+    null,
+  );
+  assert.equal(
+    qualifiedNote({ his: { n: 20, qualified: true, role_applies: true, in_pool: true, meets_min: true, pct: null }, role: null }, baseline),
+    "not enough qualified players yet",
+  );
+  assert.equal(
+    qualifiedNote({ his: { n: 20, qualified: false } }, baseline),
     "not ranked: needs the event-minute pool and at least 15 progressive passes",
   );
   assert.equal(qualifiedNote(null, baseline), null);

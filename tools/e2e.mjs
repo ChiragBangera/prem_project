@@ -668,6 +668,9 @@ await check("actions led to tab reconciles and compares with the league", async 
 
   const cmpCard = page.locator(".card", { hasText: "Compared with the league" }).first();
   expect((await cmpCard.locator(".ref-strip").count()) >= 4, "the shot comparison should show at least four reference strips");
+  const stripAria = await cmpCard.locator(".ref-strip").first().getAttribute("aria-label");
+  expect(/Middle half 25% to 75% \(\d+%–\d+%\)/.test(stripAria) && /Median \d+%/.test(stripAria) && /Him \d+%/.test(stripAria) && /Best .+ \d+%/.test(stripAria),
+    "the reference strip should describe the quartiles, median, him and best: " + stripAria);
   const cmpText = await cmpCard.innerText();
   expect(/qualified \(min\. \d+ /.test(cmpText), "each comparison sentence should say how many qualified and the minimum attempts: " + cmpText.slice(0, 400));
   expect(/best \d+% \(.+/.test(cmpText), "each comparison sentence should name the best player: " + cmpText.slice(0, 400));
@@ -676,6 +679,8 @@ await check("actions led to tab reconciles and compares with the league", async 
   expect(page.url().includes("oc=lost"), "the picked outcome should be in the address: " + page.url());
   expect((await cmpCard.locator(".ref-strip").count()) === 4, "the lost view should show the four lost kinds");
   expect(!(await cmpCard.innerText()).includes("Moves he was part of"), "the moves row has no lost view and should disappear");
+  const lostAria = await cmpCard.locator(".ref-strip").first().getAttribute("aria-label");
+  expect(lostAria.includes("lower is better"), "the lost view's strip should say lower is better: " + lostAria);
 
   const leaders = page.locator(".card", { hasText: "League leaders" }).first();
   const leaderRows = await leaders.locator("table.data tbody tr").count();
@@ -692,7 +697,7 @@ await check("actions led to tab reconciles and compares with the league", async 
   const lostTitle = await lostBtn.getAttribute("title");
   expect(lostTitle && lostTitle.includes("Crosses (attempts)"), "the disabled toggle should say why: " + lostTitle);
   const crossText = await leaders.innerText();
-  expect(crossText.includes("Not ranked: needs the event-minute pool and at least 10 crosses attempted"), "crosses under the minimum should name the threshold: " + crossText.slice(-240));
+  expect(crossText.includes("Not ranked: needs at least 10 crosses attempted"), "crosses under the minimum should name the threshold: " + crossText.slice(-240));
   const payload = await (await page.request.get(`${base}/api/player/${id}/outcomes?league=EPL`)).json();
   const crossLeaders = payload.baselines?.cross_shot_pct?.shot?.leaders || [];
   expect(crossLeaders.length > 0, "the demo world should have shot leaders for crosses");
@@ -758,6 +763,270 @@ await check("actions led to tab empty state when no events", async () => {
   }
 });
 
+await check("actions led to match report links keep the league and earlier season", async () => {
+  const id = await eventPlayer();
+  expect(id != null, "no outfield player with event data in the demo world");
+  const meta = await (await fetch(`${base}/api/meta`)).json();
+  const current = meta.current_season;
+  const prior = current - 1;
+  const priorMatchId = 10000000 + (prior - 2000) * 10000 + 3;
+  const priorReport = await (await fetch(`${base}/api/match/${priorMatchId}?league=EPL&season=${prior}`)).json();
+  expect(!priorReport.error, "the chosen earlier-season fixture should exist: " + JSON.stringify(priorReport).slice(0, 120));
+  await fresh();
+  await page.route("**/api/player/*/outcomes*", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    if (body.available) {
+      const firstRow = (body.matches || []).find((r) => r.events && r.counters && r.impact);
+      expect(Boolean(firstRow), "the payload needs an event row to copy");
+      body.scope = { ...body.scope, seasons: [prior, current], labels: [`${prior}/${String(prior + 1).slice(2)}`, `${current}/${String(current + 1).slice(2)}`] };
+      body.matches = [{
+        ...firstRow, i: -1, season: prior, match_id: priorMatchId, round: 1,
+        date: `${prior}-08-16`, opp: "Earlier Season FC", opp_short: "EAR", home: true, gf: 2, ga: 1, result: "w",
+        events: true, event_only: false, minutes: 90, event_minutes: 90,
+        counters: { ...firstRow.counters }, impact: firstRow.impact,
+      }, ...(body.matches || []).map((m, i) => ({ ...m, i }))];
+    }
+    await route.fulfill({ json: body });
+  });
+  try {
+    await go(`/player/${id}?league=EPL&season=${current}&span=2&tab=outcomes`);
+    await page.waitForSelector("table.data tbody tr", { timeout: 30000 });
+    const card = page.locator(".card", { hasText: "Match by match" }).first();
+    expect((await card.locator("thead").innerText()).includes("Season"), "the multi-season table should carry a Season column");
+    const earlier = card.locator("tbody tr", { hasText: "Earlier Season FC" }).first();
+    expect((await earlier.count()) === 1, "the earlier-season row should be listed");
+    const link = earlier.locator("a.link", { hasText: "Match report" });
+    expect((await link.count()) === 1, "the earlier-season row should carry a match report link");
+    const href = await link.getAttribute("href");
+    expect(href.includes(`/match/${priorMatchId}`) && href.includes("league=EPL") && href.includes(`season=${prior}`),
+      "the match report link should keep the league and row season: " + href);
+    await link.click();
+    await page.waitForFunction((mid) => location.hash.includes(`/match/${mid}`), priorMatchId, { timeout: 10000 });
+    await settled();
+    expect(page.url().includes("league=EPL") && page.url().includes(`season=${prior}`), "the match page should keep the league and season in its address: " + page.url());
+    await page.waitForSelector("h1.page-title", { timeout: 15000 });
+    const text = await bodyText();
+    expect(!/No such page|could not|not in/i.test(text) && /Matchweek/.test(text), "the earlier-season match page should load: " + text.slice(0, 200));
+    expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
+await check("leader links with an explicit season and span keep the requested window", async () => {
+  const id = await eventPlayer();
+  expect(id != null, "no outfield player with event data in the demo world");
+  const meta = await (await fetch(`${base}/api/meta`)).json();
+  const current = meta.current_season;
+  await fresh();
+  const requests = [];
+  await page.route("**/api/player/*", async (route) => {
+    const u = new URL(route.request().url());
+    if (!/^\/api\/player\/\d+$/.test(u.pathname)) return route.continue();
+    requests.push(u.searchParams.get("seasons") ? `seasons=${u.searchParams.get("seasons")}` : `season=${u.searchParams.get("season")}`);
+    if (!u.searchParams.get("seasons")) {
+      // Simulate a leader absent from the latest season: a single-season request falls back to the earlier one.
+      const season = Number(u.searchParams.get("season") || current);
+      const fallback = new URL(route.request().url());
+      fallback.searchParams.set("season", String(season - 1));
+      const res = await route.fetch({ url: fallback.toString() });
+      const body = await res.json();
+      body.scope = { ...body.scope, seasons: [season - 1], labels: [`${season - 1}/${String(season).slice(2)}`], note: `He has no ${season}/${String(season + 1).slice(2)} minutes, so showing ${season - 1}/${String(season).slice(2)}.` };
+      await route.fulfill({ json: body });
+      return;
+    }
+    await route.continue();
+  });
+  try {
+    await go(`/player/${id}?league=EPL&season=${current}&span=2`);
+    await page.waitForSelector(".tabs", { timeout: 30000 });
+    expect(requests.length > 0, "the profile should have requested the player");
+    expect(requests[0] === `seasons=${current},${current - 1}`, `the first request should ask for both seasons at once: ${requests[0]}`);
+    expect(!requests.some((r) => r === `season=${current}` || r === `seasons=${current - 1},${current - 2}`), "the requested span should not shift to an earlier season: " + requests.join(", "));
+    expect(requests.every((r) => r.includes(String(current))), "every profile request should keep the latest requested season: " + requests.join(", "));
+    expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
+await check("partial impact coverage shows unavailable tiles and a coverage caveat", async () => {
+  const id = await eventPlayer();
+  expect(id != null, "no outfield player with event data in the demo world");
+  const strip = (row) => ({
+    ...row,
+    impact: { ...row.impact, shots: null, xg: null, xg_known: null, side_shots: null, side_xg: null, side_xg_known: null, shot_share: null, xg_share: null },
+  });
+  for (const mode of ["all", "mixed"]) {
+    await fresh();
+    await page.route("**/api/player/*/outcomes*", async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      if (body.available) {
+        const eventRows = body.matches.filter((m) => m.events);
+        const partialRows = mode === "all" ? eventRows : eventRows.slice(Math.max(1, eventRows.length - 1));
+        if (mode === "mixed") expect(partialRows.length >= 1, "the demo player should have at least two event matches for mixed coverage");
+        const partialIds = new Set(partialRows.map((r) => r.i));
+        body.matches = body.matches.map((r) => (partialIds.has(r.i) ? strip(r) : r));
+        const measurable = body.matches.filter((m) => m.events && m.impact && m.impact.shots != null);
+        const sum = (key) => measurable.reduce((n, m) => n + (m.impact[key] ?? 0), 0);
+        const shots = sum("shots"), sideShots = sum("side_shots");
+        const xgKnown = sum("xg_known"), sideXgKnown = sum("side_xg_known");
+        const xgSum = measurable.reduce((n, m) => n + (m.impact.xg || 0), 0);
+        const sideXgSum = measurable.reduce((n, m) => n + (m.impact.side_xg || 0), 0);
+        const xg = xgKnown ? Math.round(xgSum * 100) / 100 : null;
+        const sideXg = sideXgKnown ? Math.round(sideXgSum * 100) / 100 : null;
+        body.summary.impact = {
+          matches: eventRows.length, shots, xg, xg_known: xgKnown, side_shots: sideShots, side_xg: sideXg, side_xg_known: sideXgKnown,
+          shot_share: sideShots > 0 ? Math.round((shots / sideShots) * 10000) / 10000 : null,
+          xg_share: xgKnown && sideXgKnown && sideXg > 0 ? Math.round((xgSum / sideXgSum) * 10000) / 10000 : null,
+        };
+      }
+      await route.fulfill({ json: body });
+    });
+    try {
+      await go(`/player/${id}?tab=outcomes`);
+      const impact = page.locator(".card", { hasText: "His impact on each match" }).first();
+      await impact.waitFor({ timeout: 30000 });
+      await page.waitForSelector(".impact-tiles .tile", { timeout: 30000 });
+      const text = await impact.innerText();
+      if (mode === "all") {
+        expect(!/known for 0 of 0/.test(text), "all-partial coverage must not show known for 0 of 0: " + text.slice(0, 300));
+        expect(/no shot impact data/i.test(text), "all-partial coverage should explain there is no shot impact data: " + text.slice(0, 300));
+        const valueOf = async (label) => (await impact.locator(".tile", { hasText: label }).locator(".value").innerText()).trim();
+        const shotsValue = await valueOf("Shots from his moves");
+        const xgValue = await valueOf("xG from his moves");
+        const shareValue = await valueOf("Share of his side's shots");
+        expect(shotsValue === "–" && xgValue === "–" && shareValue === "–", `all-partial tiles should be unavailable, not zero: ${shotsValue} / ${xgValue} / ${shareValue}`);
+        const moved = await valueOf("Moves lost / ended per 90");
+        expect(/\d/.test(moved), "the moves lost / ended tile should still come from the event counters: " + moved);
+        const cells = await impact.locator("table.data tbody tr").first().locator("td").allInnerTexts();
+        expect(cells.some((c) => c.trim() === "–"), "partial rows should show – for missing shot cells: " + cells.join(" | "));
+      } else {
+        expect(/\d+ of \d+ matches with shot data/.test(text), "mixed coverage should state how many matches have shot data: " + text.slice(0, 400));
+        expect(!/known for 0 of 0/.test(text), "mixed coverage must not show known for 0 of 0");
+      }
+      expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+    } finally {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
+  }
+});
+await check("actions led to keeps coverage when summary items are empty or moves only", async () => {
+  const id = await eventPlayer();
+  expect(id != null, "no outfield player with event data in the demo world");
+  for (const mode of ["empty", "move"]) {
+    await fresh();
+    await page.route("**/api/player/*/outcomes*", async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      if (body.available) {
+        const move = (body.summary.items || []).find((i) => i.key === "move_shot_pct");
+        body.summary.items = mode === "empty" ? [] : (move ? [move] : []);
+      }
+      await route.fulfill({ json: body });
+    });
+    try {
+      await go(`/player/${id}?tab=outcomes`);
+      await page.waitForSelector("main .card", { timeout: 30000 });
+      await settled();
+      const text = await bodyText();
+      expect(/Event data covers \d+ of his \d+ appearances/.test(text), `${mode}: tab should keep the coverage line: ` + text.slice(0, 300));
+      expect((await page.locator(".ob-legend").count()) === 0, `${mode}: should not render an empty outcome legend`);
+      if (mode === "move") expect((await page.locator(".outcome-moves").count()) === 1, "moves-only summary should keep the sidebar moves line");
+      expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+    } finally {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
+  }
+});
+await check("accessibility contrast and quartile labels hold in light and dark", async () => {
+  const id = await eventPlayer();
+  expect(id != null, "no outfield player with event data in the demo world");
+  const results = [];
+  for (const scheme of ["light", "dark"]) {
+    await fresh({ width: 1440, height: 900 }, scheme);
+    await page.route("**/api/player/*/outcomes*", async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      if (body.available) {
+        const item = (body.summary.items || []).find((i) => i.key !== "move_shot_pct");
+        if (item) {
+          item.n = 3; item.shot = 1; item.other = item.lost != null ? 1 : 2; if (item.lost != null) item.lost = 1;
+          item.shot_share = item.shot / item.n; item.other_share = item.other / item.n;
+          if (item.lost != null) item.lost_share = item.lost / item.n;
+        }
+        const firstRow = (body.matches || []).find((r) => r.events);
+        if (firstRow) {
+          body.matches = [...body.matches, {
+            ...firstRow, i: 999, events: false, event_only: false, counters: null, impact: null,
+            event_minutes: null, match_id: null, round: null, page: false, date: "2019-01-01", opp: "No Event FC", opp_short: "NEF",
+          }];
+        }
+      }
+      await route.fulfill({ json: body });
+    });
+    try {
+      await go(`/player/${id}?tab=outcomes`);
+      await page.waitForSelector(".ref-strip .ref-band", { timeout: 30000 });
+      await page.waitForSelector(".row-muted .muted", { timeout: 30000 });
+      await page.waitForSelector(".ob-row.faint .ob-breakdown", { timeout: 30000 });
+      const got = await page.evaluate(() => {
+        const parse = (value) => {
+          const s = String(value || "").trim();
+          const rgb = s.match(/^rgba?\(([^)]+)\)$/i);
+          if (rgb) {
+            const p = rgb[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+            return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+          }
+          const srgb = s.match(/^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/i);
+          if (srgb) return { r: Number(srgb[1]) * 255, g: Number(srgb[2]) * 255, b: Number(srgb[3]) * 255, a: srgb[4] != null ? Number(srgb[4]) : 1 };
+          return null;
+        };
+        const over = (fg, bg) => ({ r: fg.r * fg.a + bg.r * (1 - fg.a), g: fg.g * fg.a + bg.g * (1 - fg.a), b: fg.b * fg.a + bg.b * (1 - fg.a), a: 1 });
+        const lum = ({ r, g, b }) => {
+          const f = (v) => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+          return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+        };
+        const ratio = (one, two) => {
+          const a = lum(one), b = lum(two);
+          return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        };
+        const styleOf = (el) => getComputedStyle(el);
+        const band = document.querySelector(".ref-band");
+        const track = document.querySelector(".ref-track");
+        const bandStyle = styleOf(band), trackStyle = styleOf(track);
+        const trackBg = parse(trackStyle.backgroundColor);
+        const bandBg = parse(bandStyle.backgroundColor);
+        const bandRatio = ratio(over({ ...bandBg, a: bandBg.a * Number(bandStyle.opacity || 1) }, trackBg), trackBg);
+        const mutedRow = document.querySelector(".row-muted");
+        const mutedText = mutedRow.querySelector(".muted");
+        const rowStyle = styleOf(mutedRow);
+        const rowBg = parse(rowStyle.backgroundColor);
+        const cardBg = parse(styleOf(mutedRow.closest(".card")).backgroundColor);
+        const rowSurface = rowBg && rowBg.a > 0 ? over(rowBg, cardBg) : cardBg;
+        const rowRatio = ratio(over(parse(styleOf(mutedText).color), rowSurface), rowSurface);
+        const faintRow = document.querySelector(".ob-row.faint");
+        const breakdown = faintRow.querySelector(".ob-breakdown");
+        const card = faintRow.closest(".card");
+        const cardBackground = parse(styleOf(card).backgroundColor);
+        const breakdownRatio = ratio(over(parse(styleOf(breakdown).color), cardBackground), cardBackground);
+        return {
+          bandRatio, rowRatio, breakdownRatio,
+          faintRowOpacity: Number(styleOf(faintRow).opacity),
+          fillOpacity: Number(styleOf(faintRow.querySelector(".ob-fill")).opacity),
+          rowOpacity: Number(styleOf(mutedRow).opacity),
+        };
+      });
+      expect(got.bandRatio >= 3, `${scheme}: ref band vs track contrast ${got.bandRatio.toFixed(2)} < 3`);
+      expect(got.rowRatio >= 4.5 && got.rowOpacity === 1, `${scheme}: muted no-event row contrast ${got.rowRatio.toFixed(2)} < 4.5 or faded`);
+      expect(got.breakdownRatio >= 4.5 && got.faintRowOpacity === 1 && got.fillOpacity < 1, `${scheme}: faint breakdown text contrast ${got.breakdownRatio.toFixed(2)} < 4.5 or row/fill opacity wrong`);
+      results.push({ scheme, ...got });
+    } finally {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
+  }
+  console.log(`        contrast ratios: ${results.map((r) => `${r.scheme} band ${r.bandRatio.toFixed(2)}, no-event ${r.rowRatio.toFixed(2)}, breakdown ${r.breakdownRatio.toFixed(2)}`).join("; ")}`);
+});
 console.log("Match: deep analytics");
 await check("match centre: momentum, the numbers of one half, passing, defending and line-ups", async () => {
   const league = await (await fetch(`${base}/api/matches?league=EPL`)).json();

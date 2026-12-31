@@ -10,31 +10,61 @@ from app.analytics.teams import TeamInput, build_team_dataset, squad_ages
 from app.workbench.part import Part
 
 
+class VersionChanged(Exception):
+    """What a cached build reads changed while it was being built, so it must not be stored under the older version."""
+
+
 class Datasets(Part):
+    def players_version(self, code_seasons: list[tuple[str, int]]) -> tuple:
+        """The exact version token of the scouting dataset for these league seasons: everything the build reads."""
+        wb = self.wb
+        return (*wb.seasons.version(*code_seasons), *(self.events.version(code, s) for code, s in code_seasons),
+                *(wb.running.version(code, s) for code, s in code_seasons), self.repo.epochs.get("match", 0), wb.ages.roster_version())
+
     async def players(self, code_seasons: list[tuple[str, int]]):
         """The scouting dataset for these league seasons, with every metric computed and ranked, and the league seasons it was built from.
 
         Rebuilt only when something it is made from changes.
         """
+        ds, fetched, _version = await self.players_with_version(code_seasons)
+        return ds, fetched
+
+    async def players_with_version(self, code_seasons: list[tuple[str, int]]):
+        """The dataset, its fetched seasons and the exact version it was built for, retrying until both agree.
+
+        Fetching the seasons and building the dataset both take time; if a source changes meanwhile the version moves. A build is
+        only published when the version before and after it is the same, so an older dataset can never be cached as a newer version.
+        """
         wb = self.wb
-        fetched = [await wb.seasons.full(code, s) for code, s in code_seasons]
-        version = (*wb.seasons.version(*code_seasons), *(self.events.version(code, s) for code, s in code_seasons), *(wb.running.version(code, s) for code, s in code_seasons),
-                   self.repo.epochs.get("match", 0), wb.ages.roster_version())
-        key = ("dataset", tuple(code_seasons))
+        pairs = list(code_seasons)
+        key = ("dataset", tuple(pairs))
+        while True:
+            version = self.players_version(pairs)
+            fetched = [await wb.seasons.full(code, s) for code, s in pairs]
+            if self.players_version(pairs) != version:
+                continue
 
-        def compute():
-            roster = wb.ages.roster_dobs()
-            inputs = [self.season_input(f.data) for f in fetched]
-            ds = build_dataset(inputs, favorite_of=wb.favorites.get, today=self.today,
-                               dob_info=lambda name, teams, reference, pid: wb.ages.dob_info(name, teams, reference, pid, roster))
-            ds.coverage = {
-                "shots": {f"{i.ls.league}:{i.ls.season}": list(self.matchbook.coverage(i.ls)) for i in inputs},
-                "events": {f"{i.ls.league}:{i.ls.season}": len(self.events.match_ids(i.ls.league, i.ls.season)) for i in inputs},
-                "running": {f"{i.ls.league}:{i.ls.season}": (wb.running.for_season(i.ls) or {}).get("tracked", 0) for i in inputs},
-            }
-            return ds
+            def compute(version=version, fetched=fetched):
+                roster = wb.ages.roster_dobs()
+                inputs = [self.season_input(f.data) for f in fetched]
+                ds = build_dataset(inputs, favorite_of=wb.favorites.get, today=self.today,
+                                   dob_info=lambda name, teams, reference, pid: wb.ages.dob_info(name, teams, reference, pid, roster))
+                ds.coverage = {
+                    "shots": {f"{i.ls.league}:{i.ls.season}": list(self.matchbook.coverage(i.ls)) for i in inputs},
+                    "events": {f"{i.ls.league}:{i.ls.season}": len(self.events.match_ids(i.ls.league, i.ls.season)) for i in inputs},
+                    "running": {f"{i.ls.league}:{i.ls.season}": (wb.running.for_season(i.ls) or {}).get("tracked", 0) for i in inputs},
+                }
+                if self.players_version(pairs) != version:
+                    raise VersionChanged
+                return ds
 
-        return await wb.memo(key, version, compute), fetched
+            try:
+                ds = await wb.memo(key, version, compute)
+            except VersionChanged:
+                continue
+            if self.players_version(pairs) != version:
+                continue
+            return ds, fetched, version
 
     async def teams(self, targets: list[tuple[str, int]]):
         """The team dataset for these league seasons (every team metric, ranked within its own league and season), and the seasons it was built from."""

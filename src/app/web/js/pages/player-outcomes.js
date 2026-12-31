@@ -3,11 +3,11 @@ import { html } from "../lib/html.js";
 import { useApi } from "../lib/api.js";
 import { setQuery, useLocation } from "../lib/router.js";
 import { cls, dateShort, int, nf, ordinal, plural, seasonLabel } from "../lib/format.js";
-import { Card, EmptyState, Notice, Segmented, Select, Skeleton, Stat, playerHref } from "../ui/common.js";
+import { Card, EmptyState, Notice, Segmented, Select, Skeleton, Stat, matchHref, playerHref } from "../ui/common.js";
 import { DataTable } from "../ui/table.js";
 import { OutcomeCard, ReferenceStrip } from "../ui/outcomes.js";
 import {
-  baselineSentence, breakdownText, hisText, kindCounts, leaderVolume, pctText, posLabel,
+  baselineSentence, breakdownText, entryShareText, hisText, kindCounts, leaderVolume, pctText, posLabel,
   qualifiedNote, summaryForKind, xgKnownText, xgText,
 } from "../lib/outcomes.js";
 
@@ -19,6 +19,12 @@ function kindPicker(kinds, value, onChange, label = "Kind of action") {
   return html`<${Select} compact label=${label} value=${value} options=${kinds.map((k) => ({ value: k.key, label: k.label }))} onChange=${onChange} />`;
 }
 
+const minTitle = (r) => {
+  if (!r.events || r.event_minutes == null) return "Min: lineup/appearance minutes";
+  if (r.event_only) return `Min: event minutes (${nf(r.event_minutes, 1)}) from the event log, with no matching lineup appearance. Per-90 rates and coverage use event minutes.`;
+  return `Min: lineup/appearance minutes; ${nf(r.event_minutes, 1)} event minutes are used for per-90 rates and coverage.`;
+};
+
 /** Season (when more than one), date, opponent, result and minutes: shared by the match-by-match and impact tables. */
 function matchInfoColumns(d, band) {
   const multiSeason = (d.scope.seasons || []).length > 1;
@@ -27,21 +33,26 @@ function matchInfoColumns(d, band) {
     { key: "date", label: "Date", band, firstDir: "desc", value: (r) => r.date, render: (r) => dateShort(r.date) },
     { key: "opp", label: "Opponent", band, value: (r) => r.opp, render: (r) => html`<span><span class="muted xsmall">${r.home ? "vs" : "at"}</span> ${r.opp}</span>` },
     { key: "result", label: "Result", band, value: (r) => r.result, render: (r) => resultLetter(r.result) },
-    { key: "minutes", label: "Min", band, num: true, value: (r) => r.minutes, render: (r) => int(r.minutes) },
+    { key: "minutes", label: "Min", band, num: true, title: "Min: lineup/appearance minutes (event-only rows use event minutes). Per-90 rates and coverage use event minutes.", value: (r) => r.minutes, render: (r) => html`<span title=${minTitle(r)}>${int(r.minutes)}</span>` },
   ];
 }
 
-const reportColumn = () => ({
+const reportColumn = (d) => ({
   key: "report", label: "", sortable: false,
-  render: (r) => (r.match_id ? html`<a class="link xsmall" href=${`#/match/${r.match_id}`} onClick=${(e) => e.stopPropagation()}>Match report</a>` : null),
+  render: (r) => (r.match_id ? html`<a class="link xsmall" href=${matchHref(r.match_id, { league: d.scope.league, season: r.season })} onClick=${(e) => e.stopPropagation()}>Match report</a>` : null),
 });
 
-/** Why he is not in the leaders table: the event-minute pool and the minimum attempts, whether he has none or too few. */
-function notRankedReason(baseline) {
+/** Why he is not in the leaders table: the role, the event-minute pool or the minimum attempts. */
+function notRankedReason(view, baseline) {
+  const his = view?.his || {};
   const min = baseline?.min_attempts;
   const unit = baseline?.unit || "";
+  const threshold = min == null ? "the minimum attempts" : `at least ${min}${unit ? ` ${unit}` : ""}`;
+  if (his.role_applies === false) return "Not ranked: this role is not ranked here";
+  if (his.in_pool === false) return "Not ranked: needs more event minutes (event-minute pool)";
+  if (his.meets_min === false) return `Not ranked: needs ${threshold}`;
   if (min == null) return "Not ranked: needs the event-minute pool and minimum attempts";
-  return `Not ranked: needs the event-minute pool and at least ${min}${unit ? ` ${unit}` : ""}`;
+  return `Not ranked: needs the event-minute pool and ${threshold}`;
 }
 
 /** The match-by-match breakdown for one kind, with a season total that reconciles with the summary card. */
@@ -91,7 +102,7 @@ function MatchByMatch({ d, ok, kind, setOk }) {
       value: (r) => counts(r)?.other ?? null,
       render: (r) => (counts(r) ? counts(r).other : dash),
     },
-    reportColumn(),
+    reportColumn(d),
   ];
   const item = summaryForKind(d.summary, ok);
   const total = item ? breakdownText(item) : "";
@@ -107,9 +118,18 @@ function MatchByMatch({ d, ok, kind, setOk }) {
 /** His moves' shots and xG match by match, against his side's whole-match totals. */
 function Impact({ d }) {
   const imp = d.summary.impact || {};
+  const eventRows = d.matches.filter((m) => m.events);
+  const shotRows = eventRows.filter((m) => m.impact && m.impact.shots != null);
+  const hasShotData = shotRows.length > 0;
+  const partialCoverage = hasShotData && shotRows.length < eventRows.length;
+  const coverageNote = !hasShotData
+    ? "No shot impact data for these matches: shots, xG and shares are unavailable. Moves lost and ended still come from the event counters."
+    : partialCoverage
+      ? `Shot and xG totals are from ${shotRows.length} of ${eventRows.length} matches with shot data; the others are shown as –.`
+      : null;
   const per90 = (n) => (d.player.minutes ? nf((n * 90) / d.player.minutes, 1) : "–");
-  const shotsSub = imp.shots == null
-    ? "no move data"
+  const shotsSub = !hasShotData
+    ? "no shot impact data"
     : imp.xg != null
       ? `xG ${xgText(imp.xg)} · ${xgKnownText(imp.xg_known, imp.shots)}`
       : "no xG yet";
@@ -135,7 +155,7 @@ function Impact({ d }) {
       key: "xg", label: "xG", band: "Moves he was part of", num: true,
       value: (r) => (r.events ? (r.impact?.xg ?? null) : null),
       render: (r) => {
-        if (!r.events || !r.impact) return dash;
+        if (!r.events || !r.impact || r.impact.shots == null) return dash;
         return html`${xgText(r.impact.xg)}${r.impact.xg != null ? html` <span class="muted xsmall">${xgKnownText(r.impact.xg_known, r.impact.shots)}</span>` : null}`;
       },
     },
@@ -166,21 +186,22 @@ function Impact({ d }) {
       value: (r) => (r.events ? (r.impact?.moves_broken ?? r.counters?.mv_broken ?? null) : null),
       render: (r) => (r.events ? (r.impact?.moves_broken ?? r.counters?.mv_broken ?? "–") : dash),
     },
-    reportColumn(),
+    reportColumn(d),
   ];
   return html`<${Card} flush title="His impact on each match"
     sub="The shots and xG from moves he was part of, against his side's totals in the same matches.">
     <div class="impact-body">
       <div class="tiles impact-tiles">
-        <${Stat} label="Shots from his moves" value=${imp.shots == null ? "–" : int(imp.shots)} sub=${shotsSub}
+        <${Stat} label="Shots from his moves" value=${hasShotData ? int(imp.shots ?? 0) : "–"} sub=${shotsSub}
           title="The shots his side took after moves he was part of." />
-        <${Stat} label="xG from his moves" value=${xgText(imp.xg)} sub=${xgKnownText(imp.xg_known ?? 0, imp.shots ?? 0)}
+        <${Stat} label="xG from his moves" value=${hasShotData ? xgText(imp.xg) : "–"} sub=${hasShotData ? xgKnownText(imp.xg_known ?? 0, imp.shots ?? 0) : "no shot impact data"}
           title="Understat's xG for the shots his moves came to." />
-        <${Stat} label="Share of his side's shots" value=${pctText(imp.shot_share)} sub="team context"
+        <${Stat} label="Share of his side's shots" value=${hasShotData ? pctText(imp.shot_share) : "–"} sub=${hasShotData ? "team context" : "no shot impact data"}
           title="His side's shots after his moves as a share of all its shots in those matches." />
         <${Stat} label="Moves lost / ended per 90" value=${`${per90(d.summary.lost)} / ${per90(d.summary.broken)}`} sub="per 90 of event minutes"
           title="Moves that ended with him losing the ball, and opponents' moves he ended, per 90 minutes of event data." />
       </div>
+      ${coverageNote ? html`<p class="impact-coverage xsmall muted">${coverageNote}</p>` : null}
     </div>
     <${DataTable} columns=${cols} rows=${d.matches} rowKey=${(r) => r.i} initialSort=${{ key: "date", dir: "desc" }} dense
       caption="His impact on each match" rowClass=${(r) => (r.events ? "" : "row-muted")} />
@@ -195,20 +216,23 @@ function Compare({ d, oc, setOc }) {
     const view = baseline[oc];
     if (!view) continue;
     const his = view.his || {};
-    const pctLabel = his.pct != null ? `${ordinal(Math.round(his.pct))} pct` : (qualifiedNote(view, baseline) || "–");
+    const note = qualifiedNote(view, baseline);
+    const pctLabel = his.pct != null ? `${ordinal(Math.round(his.pct))} pct` : (note || "–");
     const pctTitle = his.pct != null
       ? (oc === "lost"
         ? `His loss rate is lower than ${Math.round(his.pct)}% of role peers with enough event data; lower is better`
         : `His share is higher than ${Math.round(his.pct)}% of role peers with enough event data`)
-      : (his.qualified
-        ? "Not compared with role peers on this view"
-        : (qualifiedNote(view, baseline) || "Not ranked: needs the event-minute pool and the minimum attempts"));
+      : (note || (his.qualified ? "No percentile for this view" : "Not ranked"));
+    const hisFraction = his.n > 0 && Number.isFinite(his.num) ? his.num / his.n : his.value;
+    const best = view.league?.best || null;
+    const bestCount = best ? (best.shot ?? best.lost) : null;
+    const bestFraction = best && best.n > 0 && Number.isFinite(bestCount) ? bestCount / best.n : best?.value;
     rows.push(html`<div class="cmp-row" key=${baseline.key}>
       <span class="cmp-label">${baseline.label}${baseline.estimate ? " (estimate)" : ""}</span>
       <span class="cmp-his">${hisText(view, baseline)}</span>
       <span class=${cls("cmp-pct", his.pct == null && "muted")} title=${pctTitle}>${pctLabel}</span>
-      <${ReferenceStrip} his=${his.value} p25=${view.league?.p25} median=${view.league?.median} p75=${view.league?.p75}
-        best=${view.league?.best?.value} name=${view.league?.best?.name} unit=${baseline.unit} lowerIsBetter=${oc === "lost"} />
+      <${ReferenceStrip} his=${hisFraction} p25=${view.league?.p25} median=${view.league?.median} p75=${view.league?.p75}
+        best=${bestFraction} name=${best?.name} unit=${baseline.unit} lowerIsBetter=${oc === "lost"} />
       <p class="cmp-sentence xsmall muted">${baselineSentence(baseline, { groupLabel: d.player.group_label, view: oc })}</p>
     </div>`);
   }
@@ -241,7 +265,7 @@ function Leaders({ d, ok, kind, setOk, oc, setOc }) {
     },
     { key: "team", label: "Team", value: (e) => e.team, render: (e) => e.team },
     { key: "role", label: "Role", value: (e) => posLabel(e.group), render: (e) => posLabel(e.group) },
-    { key: "share", label: "Share", num: true, value: (e) => e.value, render: (e) => pctText(e.value) },
+    { key: "share", label: "Share", num: true, value: (e) => e.value, render: (e) => entryShareText(e) },
     { key: "volume", label: "Volume", num: true, value: (e) => (lv === "lost" ? e.lost : e.shot) ?? 0, render: (e) => leaderVolume(e, baseline?.unit) },
   ];
   let status = null;
@@ -250,7 +274,7 @@ function Leaders({ d, ok, kind, setOk, oc, setOc }) {
   else if (his?.qualified && his.rank != null && !inLeaders) {
     status = html`<p class="his-place">His place: ${ordinal(his.rank)} of ${league.n} · ${hisText(view, baseline)}</p>`;
   } else if (his?.qualified && inLeaders) status = null;
-  else status = html`<p class="muted">${notRankedReason(baseline)}</p>`;
+  else status = html`<p class="muted">${notRankedReason(view, baseline)}</p>`;
   return html`<${Card} flush title="League leaders"
     sub=${`Top qualified players by share${lv === "lost" ? " lost within 3 actions (lowest is best)" : " that came to a shot"}.`}
     actions=${html`<div class="row wrap" style=${{ gap: "8px" }}>
@@ -280,11 +304,17 @@ function OutcomesView({ d, query }) {
   const c = d.coverage || {};
   const coverageText = `Event data covers ${c.roster_events} of his ${c.appearances} appearances`
     + (c.no_events ? ` (${c.no_events} without event data are shown as "no event data")` : "") + "."
-    + (c.event_only > 0 ? ` Plus ${plural(c.event_only, "match", "matches")} from the event log without a stored lineup page.` : "");
+    + (c.event_only > 0 ? ` Plus ${plural(c.event_only, "match", "matches")} from the event log without a matching lineup appearance.` : "");
+  const hasItems = Boolean(d.summary?.items?.length);
   return html`<div class="stack" style=${{ "--gap": "16px" }}>
     ${d.scope?.note ? html`<${Notice} icon="info">${d.scope.note}</${Notice}>` : null}
-    <${OutcomeCard} o=${{ ...d.summary, baselines: d.baselines }} events=${{ minutes: d.player.minutes, matches: d.player.matches }}
-      groupLabel=${d.player.group_label} coverage=${coverageText} showAction=${false} />
+    ${hasItems
+      ? html`<${OutcomeCard} o=${{ ...d.summary, baselines: d.baselines }} events=${{ minutes: d.player.minutes, matches: c.events ?? d.player.matches }}
+          groupLabel=${d.player.group_label} coverage=${coverageText} showAction=${false} />`
+      : html`<${Card} title="What his actions led to">
+          <p class="outcome-coverage xsmall muted">${coverageText}</p>
+          <p class="xsmall muted">No progressive passes, carries, take-ons, crosses or final-third entries were recorded for him in the event data; his moves and impact are listed below.</p>
+        </${Card}>`}
     <${MatchByMatch} d=${d} ok=${ok} kind=${kind} setOk=${setOk} />
     <${Impact} d=${d} />
     <${Compare} d=${d} oc=${oc} setOc=${setOc} />
@@ -298,7 +328,9 @@ function OutcomesView({ d, query }) {
  */
 export function PlayerOutcomes({ id, profile }) {
   const { query } = useLocation();
-  const q = useApi(`/api/player/${id}/outcomes`, { league: profile.scope.league, seasons: profile.scope.seasons }, { keepPrevious: false });
+  const seasons = profile.scope.seasons || [];
+  const season = seasons.length ? String(Math.max(...seasons)) : undefined;
+  const q = useApi(`/api/player/${id}/outcomes`, { league: profile.scope.league, season, seasons }, { keepPrevious: false });
   const d = q.data;
   if (q.error && !d) {
     return html`<${Card}><${EmptyState} icon="alert" title="This view could not load" text=${q.error.message}

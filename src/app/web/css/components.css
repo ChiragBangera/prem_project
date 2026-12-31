@@ -397,6 +397,8 @@ kbd { font: 600 var(--fs-2xs) var(--font); border: 1px solid var(--line-2); bord
 .ob-key.hatch, .ob-fill { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ob, var(--c1)) 38%, transparent) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ob, var(--c1)) 45%, transparent); }
 .ob-row { display: grid; grid-template-columns: minmax(120px, 190px) minmax(80px, 1fr) minmax(96px, auto) 62px; gap: 12px; align-items: center; font-size: var(--fs-sm); }
 .ob-row.faint { opacity: 0.55; }
+.ob-row.detailed.faint { opacity: 1; }
+.ob-row.detailed.faint .ob-fill { opacity: 0.55; }
 .ob-track { display: block; height: 14px; }
 .ob-fill { display: block; height: 100%; border-radius: 3px; overflow: hidden; min-width: 3px; }
 .ob-fill { display: flex; }

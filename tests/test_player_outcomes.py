@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import time
 from datetime import date
@@ -189,7 +190,10 @@ def test_baselines_qualify_by_pool_attempts_and_role():
         assert (pool["p25"], pool["median"], pool["p75"]) == (round(float(p25), 3), round(float(median), 3), round(float(p75), 3))
     assert shot["role"]["best"] == {"id": 7, "name": "Player 7", "team": "Club", "group": "MID", "n": 50, "value": 0.5, "shot": 25}
     assert shot["league"]["best"] == shot["role"]["best"]
-    assert shot["his"] == {"n": 40, "num": 12, "value": 0.3, "qualified": True, "rank": 3, "pct": 61.0}
+    assert shot["his"] == {
+        "n": 40, "num": 12, "value": 0.3, "qualified": True, "rank": 3, "pct": 61.0,
+        "role_applies": True, "in_pool": True, "meets_min": True,
+    }
     assert len(shot["leaders"]) == 10
     assert all(e["id"] not in (90, 91, 92, 93) for e in shot["leaders"])
     assert shot["leaders"][0]["id"] == 7 and shot["leaders"][0]["rank"] == 1 and shot["leaders"][0]["is_player"] is False
@@ -203,6 +207,7 @@ def test_baselines_qualify_by_pool_attempts_and_role():
     unqualified = outcome_baselines(rows, "MID", 91)["progpass_shot_pct"]["shot"]["his"]
     assert (unqualified["qualified"], unqualified["pct"], unqualified["rank"]) == (False, None, None)
     assert (unqualified["n"], unqualified["num"], unqualified["value"]) == (50, 45, 0.9)
+    assert (unqualified["role_applies"], unqualified["in_pool"], unqualified["meets_min"]) == (True, False, True)
 
 
 def test_baselines_gate_small_pools_and_suppress_percentiles():
@@ -317,11 +322,11 @@ def league():
     return normalize_league(raw_league(played=True), "EPL", 2025)
 
 
-C_1000 = {"prog": 8, "prog_shot": 2, "carry_prog": 3, "crosses": 1}
+C_1000 = {"min": 72.5, "prog": 8, "prog_shot": 2, "carry_prog": 3, "crosses": 1}
 I_1000 = {"shots": 2, "xg": 0.5, "xg_known": 1, "side_shots": 9, "side_xg": 1.2, "side_xg_known": 3, "shot_share": 0.2222, "xg_share": 0.4167}
-C_1006 = {"prog": 1, "prog_shot": 0, "mv_in": 2}
+C_1006 = {"min": 90.5, "prog": 1, "prog_shot": 0, "mv_in": 2}
 I_1006 = {"shots": 0, "xg": None, "xg_known": 0, "side_shots": 10, "side_xg": None, "side_xg_known": 0, "shot_share": 0.0, "xg_share": None}
-C_UNLINKED = {"prog": 4.5, "prog_shot": 2, "takeons_won": 1}
+C_UNLINKED = {"min": 90, "prog": 4.5, "prog_shot": 2, "takeons_won": 1}
 I_UNLINKED = {"shots": 1, "xg": 0.3, "xg_known": 1, "side_shots": 8, "side_xg": 1.1, "side_xg_known": 2, "shot_share": 0.125, "xg_share": 0.2727}
 
 
@@ -351,14 +356,16 @@ def test_match_rows_keep_appearances_without_events_and_sum_event_counters(leagu
 
     first, bench, unlinked, linked = rows
     assert (first["events"], first["page"], first["counters"], first["impact"]) == (True, True, C_1000, I_1000)
+    assert (first["event_minutes"], first["event_only"]) == (72.5, False)
     assert (first["opp"], first["opp_short"], first["home"], first["gf"], first["ga"], first["result"]) == ("Delta Town", "DEL", True, 0, 1, "l")
-    assert (bench["events"], bench["page"], bench["counters"], bench["impact"], bench["minutes"]) == (False, True, None, None, 30)
+    assert (bench["events"], bench["page"], bench["counters"], bench["impact"], bench["minutes"], bench["event_minutes"], bench["event_only"]) == (False, True, None, None, 30, None, False)
     assert (unlinked["match_id"], unlinked["page"], unlinked["round"], unlinked["events"], unlinked["opp"]) == (None, False, None, True, "Delta Town")
+    assert (unlinked["event_minutes"], unlinked["event_only"]) == (90, True)
     assert (unlinked["opp_short"], unlinked["counters"], unlinked["impact"]) == ("Del", C_UNLINKED, I_UNLINKED)
     assert (linked["match_id"], linked["page"], linked["round"], linked["events"], linked["minutes"]) == (1006, True, 4, True, 90.5)
-    assert (linked["counters"], linked["impact"]) == (C_1006, I_1006)
+    assert (linked["event_minutes"], linked["event_only"], linked["counters"], linked["impact"]) == (90.5, True, C_1006, I_1006)
 
-    assert got["totals"] == {"prog": 13.5, "prog_shot": 4, "carry_prog": 3, "crosses": 1, "mv_in": 2, "takeons_won": 1}
+    assert got["totals"] == {"min": 253.0, "prog": 13.5, "prog_shot": 4, "carry_prog": 3, "crosses": 1, "mv_in": 2, "takeons_won": 1}
     assert events[1000] == before_events and event_games == before_games
 
 
@@ -511,7 +518,10 @@ def test_outcomes_endpoint_shape_reconciles_with_profile_and_baselines(events_cl
     assert cov["roster_events"] + cov["no_events"] == cov["appearances"]
     assert cov["events"] == sum(1 for m in ms if m["events"])
     assert cov["events"] == cov["roster_events"] + cov["event_only"]
-    assert cov["minutes"] == round(sum(m["counters"].get("min", 0) for m in ms if m["events"]), 1)
+    assert cov["minutes"] == round(sum(m.get("event_minutes", 0) for m in ms if m["events"]), 1)
+    assert all((m["event_minutes"] is not None) == m["events"] for m in ms)
+    assert all(m["event_minutes"] == m["counters"].get("min", 0) for m in ms if m["events"])
+    assert all(m["event_minutes"] is None for m in ms if not m["events"])
 
     kinds = body["kinds"]
     assert kinds == public_kinds()
@@ -592,6 +602,8 @@ def test_outcomes_multi_season_reconciles_and_reindexes(events_client):
     assert all(m["season"] in (2019, 2020) for m in ms)
     assert all(not m["events"] for m in ms if m["season"] == 2019)
     _assert_summary_matches(ms, body["summary"])
+    explicit = events_client.get(f"/api/player/{picked['id']}/outcomes", params={"league": "EPL", "season": "2020", "seasons": "2019,2020"})
+    assert explicit.status_code == 200 and explicit.json()["scope"]["note"] is None
 
 
 def test_outcomes_resolves_offset_ids(events_client):
@@ -759,3 +771,174 @@ def test_outcomes_route_refuses_unknown_player_and_bad_params(events_client):
     assert outcomes(events_client, 999999999).status_code == 404
     assert events_client.get(f"/api/player/{picked['id']}/outcomes", params={"league": "Nowhere"}).status_code == 422
     assert events_client.get(f"/api/player/{picked['id']}/outcomes", params={"league": "EPL", "season": "1999"}).status_code in (404, 422)
+
+
+# ---------------------------------------------------------------------- focused workbench backbone tests
+
+
+TARGET = 100009
+
+
+def _match_with(provider, season: int, player_id: int = TARGET):
+    data = provider.season_data("EPL", season)
+    match = next(m for m in data.matches.values()
+                 if any(a.player.id == player_id for apps in m.lineups.values() for a in apps))
+    return data, match
+
+
+def _matches_with(provider, season: int, player_id: int = TARGET, count: int = 2):
+    data = provider.season_data("EPL", season)
+    found = [m for m in data.matches.values()
+             if any(a.player.id == player_id for apps in m.lineups.values() for a in apps)]
+    return data, found[:count]
+
+
+def _small_demo_app(tmp_path, wb):
+    asyncio.run(wb.close())
+    return create_app(Settings(data_dir=tmp_path, demo=True, demo_events=False, min_interval=0), today=date(2021, 1, 15))
+
+
+def test_outcomes_workbench_keeps_an_unlinked_gold_game(tmp_path):
+    from app.data.demo.events import game_id, synthesize_match
+
+    settings = Settings(data_dir=tmp_path, demo=True, demo_events=False, min_interval=0)
+    wb = Workbench(settings, today=date(2021, 1, 15))
+    data, match = _match_with(wb.provider, 2020)
+    doc = synthesize_match(data, match)
+    wb.events.ingest("EPL", 2020, game_id(match), doc)
+    fake = copy.deepcopy(doc)
+    fake["startTime"], fake["score"], fake["ftScore"] = "2019-07-01T15:00:00", "7 : 0", "7 : 0"
+    wb.events.ingest("EPL", 2020, 999_000_001, fake)
+    app = _small_demo_app(tmp_path, wb)
+    with TestClient(app) as c:
+        got = c.get(f"/api/player/{TARGET}/outcomes", params={"league": "EPL", "season": "2020"})
+        assert got.status_code == 200
+        body = got.json()
+        assert body["available"] is True
+        rows = body["matches"]
+        assert any(r["match_id"] == match.id and r["events"] for r in rows)
+        unlinked = [r for r in rows if r["match_id"] is None]
+        assert len(unlinked) == 1
+        row = unlinked[0]
+        assert (row["events"], row["event_only"], row["page"], row["round"], row["date"]) == (True, True, False, None, "2019-07-01")
+        assert row["minutes"] == row["event_minutes"] and row["event_minutes"] > 0
+        assert body["coverage"]["event_only"] == len(rows)
+        _assert_summary_matches(rows, body["summary"])
+
+
+def test_outcomes_workbench_keeps_zero_minute_gold_counters(tmp_path):
+    from app.data.demo.events import game_id, synthesize_match
+    from app.events.counters import GOLD_KIND
+
+    settings = Settings(data_dir=tmp_path, demo=True, demo_events=False, min_interval=0)
+    wb = Workbench(settings, today=date(2021, 1, 15))
+    data, matches = _matches_with(wb.provider, 2020, count=2)
+    for match in matches:
+        wb.events.ingest("EPL", 2020, game_id(match), synthesize_match(data, match))
+    zero_match = matches[1]
+    game = game_id(zero_match)
+    wid = 5_000_000 + TARGET
+    gold = copy.deepcopy(wb.events.gold("EPL", 2020, game))
+    rec = next(r for r in gold["players"] if r["id"] == wid)
+    rec["c"] = {"min": 0.0, "prog": 2, "prog_shot": 1}
+    wb.store.put(GOLD_KIND, f"EPL:2020:{game}", gold, source="derived", complete=True)
+    app = _small_demo_app(tmp_path, wb)
+    with TestClient(app) as c:
+        got = c.get(f"/api/player/{TARGET}/outcomes", params={"league": "EPL", "season": "2020"})
+        assert got.status_code == 200
+        body = got.json()
+        assert body["available"] is True
+        rows = [r for r in body["matches"] if r["events"]]
+        assert len(rows) == 2
+        zero = next(r for r in rows if r["match_id"] == zero_match.id)
+        assert (zero["minutes"], zero["event_minutes"]) == (0, 0)
+        assert zero["counters"] == {"min": 0.0, "prog": 2, "prog_shot": 1}
+        assert body["summary"]["items"]
+        _assert_summary_matches(rows, body["summary"])
+
+
+def test_outcomes_workbench_multi_season_events_reconcile_and_reindex(tmp_path):
+    from app.data.demo.events import game_id, synthesize_match
+
+    settings = Settings(data_dir=tmp_path, demo=True, demo_events=False, min_interval=0)
+    wb = Workbench(settings, today=date(2021, 1, 15))
+    for season in (2019, 2020):
+        data, match = _match_with(wb.provider, season)
+        wb.events.ingest("EPL", season, game_id(match), synthesize_match(data, match))
+    app = _small_demo_app(tmp_path, wb)
+    with TestClient(app) as c:
+        got = c.get(f"/api/player/{TARGET}/outcomes", params={"league": "EPL", "season": "2020", "seasons": "2019,2020"})
+        assert got.status_code == 200
+        body = got.json()
+        assert body["available"] is True
+        assert body["scope"]["seasons"] == [2019, 2020] and body["scope"]["note"] is None
+        rows = body["matches"]
+        assert [r["i"] for r in rows] == list(range(len(rows)))
+        for season in (2019, 2020):
+            season_rows = [r for r in rows if r["season"] == season]
+            assert len(season_rows) == 1
+            assert season_rows[0]["events"] is True and any(season_rows[0]["counters"].get(k) for k in ("prog", "carry_prog", "mv_in", "f3_entry"))
+        _assert_summary_matches(rows, body["summary"])
+
+
+def test_outcomes_retries_when_version_changes_during_dataset_acquisition(events_client, monkeypatch):
+    picked, _ = qualified(events_client)
+    wb = events_client.app.state.wb
+    pid = picked["id"]
+    before = outcomes(events_client, pid).json()
+    assert before["available"] is True
+    target = next(m for m in before["matches"] if m["events"] and m["match_id"] is not None)
+    info = wb.links.for_season(wb.fill.cached("EPL", 2020))
+    game = next(g for g, f in info["all_fixtures"].items() if f.id == target["match_id"])
+    wid = info["players"][pid]
+    original_gold, original_version = wb.events.gold, wb.events.version
+    original_pwv = wb.datasets.players_with_version
+    token = {"n": 0}
+    changed = {"done": False}
+    calls = {"n": 0}
+
+    def gold(code, season, gid):
+        body = original_gold(code, season, gid)
+        if changed["done"] and gid == game:
+            body = copy.deepcopy(body)
+            for rec in body["players"]:
+                if rec["id"] == wid:
+                    rec["c"] = {**rec["c"], "prog": rec["c"].get("prog", 0) + 1}
+            return body
+        return body
+
+    def version(code, season):
+        return (*original_version(code, season), token["n"])
+
+    async def racing(targets):
+        ds, fetched, ver = await original_pwv(targets)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            changed["done"] = True
+            token["n"] += 1
+        return ds, fetched, ver
+
+    monkeypatch.setattr(wb.events, "gold", gold)
+    monkeypatch.setattr(wb.events, "version", version)
+    monkeypatch.setattr(wb.datasets, "players_with_version", racing)
+    try:
+        got = outcomes(events_client, pid)
+        assert got.status_code == 200
+        body = got.json()
+        assert body["available"] is True
+        assert calls["n"] == 2
+        old_prog = next(i for i in before["summary"]["items"] if i["key"] == "progpass_shot_pct")["n"]
+        new_prog = next(i for i in body["summary"]["items"] if i["key"] == "progpass_shot_pct")["n"]
+        assert new_prog == old_prog + 1
+        _assert_summary_matches(body["matches"], body["summary"])
+        again = outcomes(events_client, pid).json()
+        assert again["summary"]["items"] == body["summary"]["items"]
+        assert again["matches"] == body["matches"]
+        assert calls["n"] == 3
+    finally:
+        monkeypatch.setattr(wb.datasets, "players_with_version", original_pwv)
+        monkeypatch.setattr(wb.events, "gold", original_gold)
+        monkeypatch.setattr(wb.events, "version", original_version)
+        wb.events._agg.clear()
+        wb.links._links.clear()
+        wb.memo._values.clear()
