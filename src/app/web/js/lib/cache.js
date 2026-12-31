@@ -10,7 +10,7 @@ const STORE = "api";
 const VERSION = 1;
 const MAX_ENTRIES = 80;                 // oldest entries are dropped beyond this
 const MAX_BYTES = 12 * 1024 * 1024;     // an entry bigger than this (as JSON) is not stored
-export const CACHE_FORMAT = 4;          // bump when the shape of stored entries changes: older ones are ignored
+export const CACHE_FORMAT = 5;          // bump when the shape of stored entries changes: older ones are ignored
 
 // An answer is only worth showing from a stored copy if the same version of the app wrote it: a new release can change what an endpoint
 // returns, and a page built for the new shape must never be handed the old one. The version is asked of the server once; if it cannot
