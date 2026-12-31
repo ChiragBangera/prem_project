@@ -1,10 +1,15 @@
+import asyncio
 import json
+import time
+from datetime import date
 
 import numpy as np
 import pytest
+from starlette.testclient import TestClient
 
 from app.analytics.player_detail import outcomes as detail_outcomes
 from app.analytics.player_outcomes import (
+    KINDS,
     KINDS_BY_KEY,
     build_match_outcomes,
     outcome_baselines,
@@ -13,8 +18,13 @@ from app.analytics.player_outcomes import (
     public_kinds,
     sum_impact,
 )
+from app.api import create_app
+from app.config import Settings
 from app.data.normalize import normalize_league
 from app.events import movestats
+from app.sync.demofeed import DemoEventFeed
+from app.workbench import Workbench
+from app.workbench.fill import OFFSET
 
 from .conftest import raw_league
 from .events_kit import AWAY, counters, end, ev, gold, silver
@@ -379,3 +389,299 @@ def test_builder_lists_a_transferred_players_matches_from_both_clubs(league):
     assert rows[0]["counters"] == {"prog": 5, "carry_prog": 2} and rows[0]["impact"] == I_1000
     assert rows[3]["counters"] == {"prog": 3, "takeons_won": 1} and rows[3]["impact"] == I_1006
     assert got["totals"] == {"prog": 8, "carry_prog": 2, "takeons_won": 1}
+
+
+# ---------------------------------------------------------------------- the endpoint, against the demo world
+
+
+@pytest.fixture(scope="module")
+def events_client(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(DemoEventFeed, "targets", lambda self: [("EPL", 2020)])
+        app = create_app(Settings(data_dir=tmp_path_factory.mktemp("outcomes"), demo=True, demo_events=True, min_interval=0), today=date(2021, 1, 15))
+        with TestClient(app) as c:
+            deadline = time.time() + 180
+            while time.time() < deadline:
+                rows = [e for e in c.get("/api/data/status").json()["events"] if e["league"] == "EPL" and e["season"] == 2020]
+                if rows and rows[0]["status"] and not rows[0]["status"]["running"] and rows[0]["status"].get("finished"):
+                    break
+                time.sleep(0.5)
+            else:
+                raise AssertionError("the demo event feed did not finish the EPL season in time")
+            yield c
+
+
+def scout(client) -> dict:
+    """Scout rows once background role learning has finished (the first request legitimately moves roles and percentiles once)."""
+    for _ in range(80):
+        body = client.get("/api/players", params={"leagues": "EPL", "seasons": "2020", "min_minutes": 1}).json()
+        if not body["enrichment"]["roles"]["running"] and not body["enrichment"]["ages"]["running"]:
+            return client.get("/api/players", params={"leagues": "EPL", "seasons": "2020", "min_minutes": 1}).json()
+        time.sleep(0.25)
+    raise AssertionError("enrichment did not finish")
+
+
+def qualified(client):
+    """A qualified outfielder with progressive-pass data, and his Profile fetched first (it may update role knowledge once)."""
+    body = scout(client)
+    keys = body["keys"]
+    col = keys.index("progpass_shot_pct")
+    rows = [r for r in body["rows"] if r["group"] != "GK" and r["ev_in_pool"] and r["v"][col] is not None]
+    assert rows
+    picked = max(rows, key=lambda r: r["ev_minutes"])
+    profile = client.get(f"/api/player/{picked['id']}", params={"league": "EPL", "season": "2020"})
+    assert profile.status_code == 200
+    return picked, profile.json()
+
+
+def outcomes(client, player_id: int, **params):
+    return client.get(f"/api/player/{player_id}/outcomes", params={"league": "EPL", "season": "2020", **params})
+
+
+def _sum_events(rows):
+    totals: dict = {}
+    for m in rows:
+        if not m["events"]:
+            continue
+        for key, value in m["counters"].items():
+            totals[key] = totals.get(key, 0) + value
+    return totals
+
+
+def _assert_summary_matches(rows, summary):
+    totals = _sum_events(rows)
+    items = {i["key"]: i for i in summary["items"]}
+    for spec in KINDS:
+        if spec["key"] == "progact_shot_pct":
+            continue
+        n = sum(totals.get(c, 0) for c in spec["counters"]["total"])
+        shot = sum(totals.get(c, 0) for c in spec["counters"]["shot"])
+        lost = None if spec["counters"]["lost"] is None else sum(totals.get(c, 0) for c in spec["counters"]["lost"])
+        if n == 0:
+            assert spec["key"] not in items
+            continue
+        item = items[spec["key"]]
+        assert item["n"] == n and item["shot"] == shot and item["lost"] == lost
+        assert item["other"] == n - shot - (lost or 0)
+    comb = KINDS_BY_KEY["progact_shot_pct"]
+    cn = sum(totals.get(c, 0) for c in comb["counters"]["total"])
+    cs = sum(totals.get(c, 0) for c in comb["counters"]["shot"])
+    cl = sum(totals.get(c, 0) for c in comb["counters"]["lost"])
+    got = summary["combined"]
+    assert (got["n"], got["shot"], got["lost"], got["other"]) == (cn, cs, cl, cn - cs - cl)
+    assert summary["moves"] == totals.get("mv_in", 0)
+    assert summary["lost"] == totals.get("mv_lost", 0)
+    assert summary["broken"] == totals.get("mv_broken", 0)
+    ms = summary["moves_summary"]
+    assert (ms["n"], ms["shot"], ms["lost"], ms["broken"]) == (
+        totals.get("mv_in", 0), totals.get("mv_shot_in", 0), totals.get("mv_lost", 0), totals.get("mv_broken", 0))
+
+
+def test_outcomes_endpoint_shape_reconciles_with_profile_and_baselines(events_client):
+    picked, profile = qualified(events_client)
+    got = outcomes(events_client, picked["id"])
+    assert got.status_code == 200
+    body = got.json()
+    assert body["available"] is True
+    assert {"scope", "player", "meta", "kinds", "summary", "matches", "baselines", "coverage"} <= set(body)
+
+    detail = profile["detail"]["outcomes"]
+    summary = body["summary"]
+    assert detail["items"] == summary["items"]
+    assert detail["combined"] == summary["combined"]
+    assert detail["moves_summary"] == summary["moves_summary"]
+    for key in ("moves", "lost", "broken"):
+        assert detail[key] == summary[key]
+    assert "leaders" not in detail["baselines"]["progpass_shot_pct"]["shot"]
+    prof = detail["baselines"]["progpass_shot_pct"]["shot"]
+    live = body["baselines"]["progpass_shot_pct"]["shot"]
+    assert prof["his"] == live["his"] and prof["role"] == live["role"] and prof["league"] == live["league"]
+    for base in detail["baselines"].values():
+        for view_name in ("shot", "lost"):
+            view = base.get(view_name)
+            if view is not None:
+                assert "leaders" not in view
+
+    ms = body["matches"]
+    assert ms and any(m["events"] for m in ms)
+    _assert_summary_matches(ms, summary)
+
+    cov = body["coverage"]
+    assert cov["appearances"] > 0 and cov["events"] > 0
+    assert cov["roster_events"] + cov["no_events"] == cov["appearances"]
+    assert cov["events"] == sum(1 for m in ms if m["events"])
+    assert cov["events"] == cov["roster_events"] + cov["event_only"]
+    assert cov["minutes"] == round(sum(m["counters"].get("min", 0) for m in ms if m["events"]), 1)
+
+    kinds = body["kinds"]
+    assert kinds == public_kinds()
+    public = {k["key"]: k for k in kinds}
+    assert set(public) <= set(body["baselines"])
+    for key, spec in public.items():
+        assert body["baselines"][key]["min_attempts"] == spec["min_attempts"]
+
+    items = {i["key"]: i for i in summary["items"]}
+    for key, base in body["baselines"].items():
+        for view_name in ("shot", "lost"):
+            view = base.get(view_name)
+            if view is None:
+                continue
+            if "leaders" in view:
+                assert len(view["leaders"]) <= 10
+                assert all(e["n"] >= base["min_attempts"] for e in view["leaders"])
+                assert all({"id", "name", "team", "group", "n", "value", "rank", "is_player"} <= set(e) for e in view["leaders"])
+            his = view["his"]
+            for pool_name in ("role", "league"):
+                pool = view[pool_name]
+                if pool is not None:
+                    assert pool["n"] >= 8
+                    assert pool["p25"] <= pool["median"] <= pool["p75"]
+            if his["rank"] is not None:
+                assert view["league"] is not None
+                assert 1 <= his["rank"] <= view["league"]["n"]
+                mine = [e for e in view.get("leaders", []) if e["is_player"]]
+                if mine:
+                    assert mine[0]["rank"] == his["rank"]
+        shot = base["shot"]["his"]
+        if shot["qualified"] and shot["pct"] is not None:
+            if key == "progact_shot_pct":
+                assert shot["pct"] == summary["combined"]["pct"]
+            else:
+                assert key in items and shot["pct"] == items[key]["pct"]
+        lost_view = base.get("lost")
+        if lost_view is not None:
+            lhis = lost_view["his"]
+            if lhis["qualified"] and lhis["pct"] is not None:
+                assert key == "progact_shot_pct" and lhis["pct"] == summary["combined"]["lost_pctile"]
+
+    imp = summary["impact"]
+    event_rows = [m for m in ms if m["events"]]
+    eimp = [m["impact"] for m in event_rows]
+    assert imp["matches"] == len(eimp)
+    assert imp["shots"] == sum(i["shots"] for i in eimp)
+    assert imp["xg_known"] == sum(i["xg_known"] for i in eimp)
+    assert imp["side_shots"] == sum(i["side_shots"] for i in eimp)
+    assert (imp["xg"] is None) == (imp["xg_known"] == 0)
+    assert (imp["side_xg"] is None) == (imp["side_xg_known"] == 0)
+    assert imp["shot_share"] == (round(imp["shots"] / imp["side_shots"], 4) if imp["side_shots"] > 0 else None)
+    if imp["xg_known"] and imp["side_xg_known"] and imp["side_xg"] is not None and imp["side_xg"] > 0:
+        assert imp["xg_share"] == round(
+            sum(i["xg"] for i in eimp if i["xg_known"]) / sum(i["side_xg"] for i in eimp if i["side_xg_known"]), 4)
+    else:
+        assert imp["xg_share"] is None
+    for m in event_rows:
+        i = m["impact"]
+        assert (i["xg"] is None) == (i["xg_known"] == 0)
+        assert (i["side_xg"] is None) == (i["side_xg_known"] == 0)
+        assert i["shot_share"] == (round(i["shots"] / i["side_shots"], 4) if i["side_shots"] > 0 else None)
+        assert i["moves"] == m["counters"].get("mv_in", 0)
+        assert i["moves_shot"] == m["counters"].get("mv_shot_in", 0)
+        assert i["moves_lost"] == m["counters"].get("mv_lost", 0)
+        assert i["moves_broken"] == m["counters"].get("mv_broken", 0)
+
+
+def test_outcomes_multi_season_reconciles_and_reindexes(events_client):
+    picked, _ = qualified(events_client)
+    got = events_client.get(f"/api/player/{picked['id']}/outcomes", params={"league": "EPL", "seasons": "2019,2020"})
+    assert got.status_code == 200
+    body = got.json()
+    assert body["available"] is True
+    assert body["scope"]["seasons"] == [2019, 2020]
+    ms = body["matches"]
+    assert [m["i"] for m in ms] == list(range(len(ms)))
+    assert all(m["season"] in (2019, 2020) for m in ms)
+    assert all(not m["events"] for m in ms if m["season"] == 2019)
+    _assert_summary_matches(ms, body["summary"])
+
+
+def test_outcomes_resolves_offset_ids(events_client):
+    picked, _ = qualified(events_client)
+    wb = events_client.app.state.wb
+    info = wb.links.for_season(wb.fill.cached("EPL", 2020))
+    assert info is not None
+    wid = info["players"][picked["id"]]
+    canonical = outcomes(events_client, picked["id"]).json()
+    assert canonical["available"] is True
+    shifted = outcomes(events_client, OFFSET + wid).json()
+    assert shifted["player"]["id"] == picked["id"]
+    assert shifted["available"] is True
+    assert shifted == canonical
+
+
+def test_outcomes_unavailable_without_events_and_unlinked(tmp_path):
+    app = create_app(Settings(data_dir=tmp_path / "plain", demo=True, demo_events=False, min_interval=0), today=date(2021, 1, 15))
+    with TestClient(app) as c:
+        rid = scout(c)["rows"][0]["id"]
+        got = outcomes(c, rid)
+        assert got.status_code == 200
+        body = got.json()
+        assert body["available"] is False
+        assert "No event data" in body["reason"] and "Data page" in body["reason"]
+        assert body["matches"] == []
+        assert body["player"]["id"] == rid and body["scope"]["league"] == "EPL"
+
+    small = tmp_path / "small"
+    settings = Settings(data_dir=small, demo=True, demo_events=False, min_interval=0)
+    wb = Workbench(settings, today=date(2021, 1, 15))
+
+    class EPLFeed(DemoEventFeed):
+        def targets(self):
+            return [("EPL", 2020)]
+
+    feed = EPLFeed(wb, limit=40)
+
+    async def fill():
+        feed.start()
+        await feed.wait()
+        await wb.close()
+
+    asyncio.run(fill())
+
+    app = create_app(settings, today=date(2021, 1, 15))
+    with TestClient(app) as c:
+        live = c.app.state.wb
+        rows = {r["id"]: r for r in scout(c)["rows"]}
+        info = live.links.for_season(live.fill.cached("EPL", 2020))
+        assert info is not None
+        candidates = [us for us in sorted(info["players"]) if us < OFFSET and rows.get(us, {}).get("ev_minutes", 0) > 0]
+        assert candidates
+        uid = candidates[0]
+        wid = info["players"][uid]
+        before = outcomes(c, uid)
+        assert before.status_code == 200 and before.json()["available"] is True
+        live.links.set_override("EPL", 2020, "players", wid, 0)
+        after = outcomes(c, uid)
+        assert after.status_code == 200
+        body = after.json()
+        assert body["available"] is False and "matched safely" in body["reason"]
+
+
+def test_outcomes_memo_invalidates_when_match_epoch_changes(events_client):
+    picked, _ = qualified(events_client)
+    wb = events_client.app.state.wb
+    first = outcomes(events_client, picked["id"])
+    assert first.status_code == 200
+    before = first.json()
+    assert before["available"] is True and before["coverage"]["appearances"] > 0
+    original_pages = wb.fill.pages
+    try:
+        wb.repo.epochs["match"] = wb.repo.epochs.get("match", 0) + 1
+        wb.fill.pages = lambda ls: {}
+        second = outcomes(events_client, picked["id"])
+        assert second.status_code == 200
+        after = second.json()
+        assert after["available"] is True
+        assert after["coverage"]["appearances"] != before["coverage"]["appearances"]
+        assert after["coverage"]["appearances"] == 0
+        assert after["coverage"]["event_only"] == len(after["matches"])
+        _assert_summary_matches(after["matches"], after["summary"])
+    finally:
+        wb.fill.pages = original_pages
+        wb.repo.epochs["match"] = wb.repo.epochs.get("match", 0) + 1
+
+
+def test_outcomes_route_refuses_unknown_player_and_bad_params(events_client):
+    picked, _ = qualified(events_client)
+    assert outcomes(events_client, 999999999).status_code == 404
+    assert events_client.get(f"/api/player/{picked['id']}/outcomes", params={"league": "Nowhere"}).status_code == 422
+    assert events_client.get(f"/api/player/{picked['id']}/outcomes", params={"league": "EPL", "season": "1999"}).status_code in (404, 422)
