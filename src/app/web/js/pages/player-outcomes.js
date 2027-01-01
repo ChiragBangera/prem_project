@@ -13,7 +13,7 @@ import {
 } from "../lib/outcomes.js";
 
 const MATCH_HELP = {
-  what: "Per match for the picked kind: fixture (date and opponent; short season year on multi-season rows), result, minutes, total, team shot, share, team loss ≤3 where counted, and neither or no shot. Matches without event data are excluded from totals, never zero. Shares under 5 actions are shown in italic with a tooltip explaining they are too few to read. Date and Opponent headings sort the rows; the totals footer covers the selected span.",
+  what: "Matches without event data are excluded from totals, never zero. Shares from under 5 actions are shown in italic with a tooltip explaining they are too few to read. Date and Opponent headings sort the rows.",
 };
 
 const RESULT = { w: "W", d: "D", l: "L" };
@@ -160,7 +160,7 @@ function MatchByMatch({ d, ok, kind, setOk }) {
     },
     {
       key: "share", label: "Share", num: true,
-      title: "Share of this kind of action whose move came to a team shot. Shares from under 5 actions carry a title only.",
+      title: "Share of this kind of action whose move came to a team shot. Italic shares are based on fewer than five actions.",
       value: (r) => {
         const c = counts(r);
         return c && c.shotShare != null ? c.shotShare : null;
