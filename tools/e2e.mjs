@@ -123,6 +123,27 @@ function adjustedTakeTitleFrom(outcomes) {
   return `Adjusted role percentile: ${ordinalOf(Math.round(his.pct))} (small-sample adjustment, shared ties; not a raw share rank)`;
 }
 
+let priorSeasonReady = false;
+/**
+ * Condition-based wait until the demo feed has stored last season's EPL match pages. The feed writes all leagues'
+ * current seasons first, then last season, and its writes can block historical requests for longer than 30s.
+ * Polled here, not in waitForFunction: Playwright does not wait for a promise that a page function returns.
+ */
+async function waitForPriorSeason() {
+  if (priorSeasonReady) return;
+  const deadline = Date.now() + 420000;
+  for (;;) {
+    let stored = null;
+    try {
+      // A slow runner can take longer than the request context's 30s default to answer while the demo feed writes last season's pages.
+      stored = await (await page.request.get(`${base}/api/player/100844/trend?league=EPL&season=2025`, { timeout: 120000 })).json();
+    } catch (_) { /* timed out while still filling in: poll again until the deadline */ }
+    if (stored?.available === true) { priorSeasonReady = true; return; }
+    if (Date.now() >= deadline) throw new Error("the demo world never stored last season's matches");
+    await page.waitForTimeout(3000);
+  }
+}
+
 const browser = await chromium.launch({ executablePath: args.chromium || process.env.CHROMIUM_PATH || undefined });
 await fresh();
 
@@ -1321,6 +1342,11 @@ await check("actions led to tab empty state when no events", async () => {
   }
 });
 
+// In the full suite, wait for last season's EPL pages before the historical checks so the demo feed's writes do not
+// block their requests. --only runs skip this gate so current-only demos still run independently; match trend keeps
+// its own readiness wait below.
+if (!args.only) await waitForPriorSeason();
+
 await check("actions led to match report links keep the league and earlier season", async () => {
   const id = await eventPlayer();
   expect(id != null, "no outfield player with event data in the demo world");
@@ -1405,11 +1431,12 @@ await check("leader links with an explicit season and span keep the requested wi
     return u.pathname === `/api/player/${id}/outcomes` && res.request().method() === "GET";
   }, { timeout: 30000 });
   try {
-    await go(`/player/${id}?league=EPL&season=${hist}&span=2&tab=outcomes`);
-    const profileRes = await profileResponse;
-    const profileBody = await profileRes.json();
-    const outcomesRes = await outcomesResponse;
-    const outcomesBody = await outcomesRes.json();
+    const [, profileRes, outcomesRes] = await Promise.all([
+      go(`/player/${id}?league=EPL&season=${hist}&span=2&tab=outcomes`),
+      profileResponse,
+      outcomesResponse,
+    ]);
+    const [profileBody, outcomesBody] = await Promise.all([profileRes.json(), outcomesRes.json()]);
     expect(profileRequests.length > 0, "the profile should have requested the player");
     expect(profileRequests[0].season === String(hist), `the profile request should use the explicit historical season ${hist}, not the current season: ${JSON.stringify(profileRequests[0])}`);
     expect(profileRequests.every((r) => r.season === String(hist) && sameWindow(r.seasons)), "every profile request should preserve the historical window " + JSON.stringify(windowSeasons) + ": " + JSON.stringify(profileRequests));
@@ -1757,17 +1784,7 @@ await check("match trend: metric, quick picks, colouring, season and the match r
   expect((await page.locator(".trend-chart rect.mark").count()) >= 10, "a rate is drawn as bars");
   await page.locator(".segmented button", { hasText: "Home or away" }).click();
   await page.waitForFunction(() => /Venue/.test(document.querySelector(".trend-legend")?.innerText || ""), null, { timeout: 5000 });
-  // the demo world stores last season after every league's current one, so on a fresh start it is not there yet: wait until it is
-  // (polled here, not in waitForFunction: Playwright does not wait for a promise that a page function returns)
-  for (const deadline = Date.now() + 420000; ; await page.waitForTimeout(3000)) {
-    let stored = null;
-    try {
-      // a slow runner can take longer than the request context's 30s default to answer while the demo feed writes last season's pages
-      stored = await (await page.request.get(`${base}/api/player/100844/trend?league=EPL&season=2025`, { timeout: 120000 })).json();
-    } catch (_) { /* timed out while still filling in: the loop polls again until the deadline */ }
-    if (stored?.available === true) break;
-    expect(Date.now() < deadline, "the demo world never stored last season's matches");
-  }
+  await waitForPriorSeason();
   await page.locator("main select[aria-label='Season']").selectOption("2025");
   await page.waitForFunction(() => document.querySelector("main").innerText.includes("through the 2025/26 season"), null, { timeout: 15000 });
   expect((await page.locator(".trend-chart .slot-label").count()) >= 36, "last season has its own matches");
