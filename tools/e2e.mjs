@@ -75,6 +75,80 @@ async function check(name, fn) {
 }
 const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
 
+const ordinalOf = (n) => {
+  const s = ["th", "st", "nd", "rd"];
+  const v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+};
+
+/** Expected single coverage line, derived from the exact profile/outcomes JSON the page consumes. */
+function coverageLineFrom(profile, outcomes) {
+  const c = outcomes?.coverage || {};
+  const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const fmt = (n) => Math.round(n).toLocaleString("en-GB");
+  const listedWithEvents = num(c.roster_events) ?? 0;
+  const eventOnly = num(c.event_only) ?? 0;
+  const fromMatches = (outcomes.matches || []).filter((m) => m?.events).length;
+  const eventRows = num(c.events) ?? (fromMatches || listedWithEvents + eventOnly);
+  const listed = num(c.appearances) ?? 0;
+  const listedNoEvents = num(c.no_events) ?? Math.max(0, listed - listedWithEvents);
+  const scopeSeasons = [...new Set((outcomes.scope?.seasons || []).map(Number).filter(Number.isFinite))].sort((a, b) => a - b);
+  const allEventSeasons = [...new Set((outcomes.matches || [])
+    .filter((m) => m?.events && m.season != null)
+    .map((m) => Number(m.season))
+    .filter(Number.isFinite))].sort((a, b) => a - b);
+  const eventSeasons = allEventSeasons.filter((s) => scopeSeasons.includes(s));
+  const missing = scopeSeasons.filter((s) => !eventSeasons.includes(s));
+  const profileSeasons = profile?.scope?.seasons;
+  const profileSameSeasons = Array.isArray(profileSeasons)
+    && profileSeasons.length === scopeSeasons.length
+    && [...profileSeasons].map(Number).sort((a, b) => a - b).every((s, i) => s === scopeSeasons[i]);
+  const outLeague = outcomes.scope?.league;
+  const profileLeague = profile?.scope?.league;
+  const profileSameLeague = outLeague == null && profileLeague == null
+    ? true
+    : Boolean(outLeague && profileLeague && String(outLeague) === String(profileLeague));
+  const profileSameScope = profileSameSeasons && profileSameLeague;
+  const profileTotal = num(profile?.detail?.player?.games);
+  const profileComparable = profileSameScope && profileTotal != null;
+  const listedExceedsProfile = profileComparable && listed > profileTotal;
+  const main = profileComparable && !listedExceedsProfile
+    ? `${fmt(listedWithEvents)} of ${fmt(profileTotal)} games`
+    : `${fmt(eventRows)} event rows`;
+  const extras = [];
+  if (profileTotal != null && !profileSameScope) extras.push("Profile scope differs");
+  else if (listedExceedsProfile) extras.push("Profile total below listed rows");
+  if (eventOnly > 0) extras.push(`${fmt(eventOnly)} event-only ${eventOnly === 1 ? "row" : "rows"}`);
+  if (listedNoEvents > 0) extras.push(`${fmt(listedNoEvents)} listed without event data`);
+  if (missing.length) {
+    extras.push(`${eventSeasons.length} of ${scopeSeasons.length} seasons`);
+    extras.push(`Missing: ${missing.map((s) => `${s}/${String(s + 1).slice(-2)}`).join(", ")}`);
+  }
+  return [`Event data: ${main}`, ...extras].join(" · ");
+}
+
+/** Record the exact profile/outcomes JSON the page consumes and serve that same snapshot on any repeat request. */
+async function snapshotPlayerApi(id, transform = {}) {
+  const snap = {};
+  await page.route(new RegExp(`/api/player/${id}(?:/outcomes)?(?:\\?|$)`), async (route) => {
+    const u = new URL(route.request().url());
+    const key = u.pathname.endsWith("/outcomes") ? "outcomes" : "profile";
+    if (!snap[key]) {
+      const res = await route.fetch();
+      const raw = await res.json();
+      snap[key] = transform[key] ? await transform[key](raw) : raw;
+    }
+    await route.fulfill({ json: snap[key] });
+  });
+  return snap;
+}
+
+function adjustedTakeTitleFrom(outcomes) {
+  const his = outcomes?.baselines?.takeon_shot_pct?.shot?.his;
+  if (!his || his.pct == null) throw new Error("take-ons fixture has no adjusted percentile: " + JSON.stringify(his));
+  return `Adjusted role percentile: ${ordinalOf(Math.round(his.pct))} (small-sample adjustment, shared ties; not a raw share rank)`;
+}
+
 const browser = await chromium.launch({ executablePath: args.chromium || process.env.CHROMIUM_PATH || undefined });
 await fresh();
 
@@ -864,58 +938,80 @@ await check("actions led to tab reconciles and compares with the league", async 
 });
 await check("actions led to shows coverage gaps against profile games and event-only rows", async () => {
   const id = 100844;
-  await go(`/player/${id}?league=EPL&season=2026&span=3&tab=outcomes`);
-  await page.waitForSelector(".contrib-card .cov-line", { timeout: 30000 });
-  const profile = await (await page.request.get(`${base}/api/player/${id}?league=EPL&season=2026&seasons=2024,2025,2026`)).json();
-  const out = await (await page.request.get(`${base}/api/player/${id}/outcomes?league=EPL&season=2026&seasons=2024,2025,2026`)).json();
-  const profileGames = profile.detail.player.games;
-  const eventRows = out.coverage.events;
-  const scopeSeasons = out.scope.seasons;
-  const eventSeasons = [...new Set(out.matches.filter((m) => m.events && scopeSeasons.includes(m.season)).map((m) => m.season))].sort();
-  const missing = scopeSeasons.filter((s) => !eventSeasons.includes(s));
   const seasonText = (s) => `${s}/${String(s + 1).slice(-2)}`;
-  expect(profileGames > eventRows, `the demo fixture should have profile games beyond event rows: ${profileGames} vs ${eventRows}`);
-  expect(scopeSeasons.length > eventSeasons.length, "the demo fixture should have a season without event rows");
-  const expectedLine = `Event data: ${out.coverage.roster_events} of ${profileGames} games · ${eventSeasons.length} of ${scopeSeasons.length} seasons · Missing: ${missing.map(seasonText).join(", ")}`;
-  const covLine = (await page.locator(".contrib-card .cov-line").innerText()).trim();
-  expect(covLine === expectedLine, `coverage should be one compact line: ${JSON.stringify(covLine)} vs ${JSON.stringify(expectedLine)}`);
-  expect((await page.locator(".cov-strip, .cov-cell").count()) === 0, "the five-cell coverage inspector should be gone");
-  const covDetails = page.locator(".cov-more");
-  expect((await covDetails.count()) === 1 && (await covDetails.getAttribute("open")) === null, "coverage details should be collapsed on demand");
-  await covDetails.locator("summary").click();
-  const detailText = await covDetails.innerText();
-  expect(detailText.includes("Profile total") && detailText.includes(`${profileGames} games`) && detailText.includes(`${profileGames - out.coverage.appearances} not listed`), "details should state profile games not listed: " + detailText);
-  expect(detailText.includes(`${eventRows}`) && detailText.includes(`${out.coverage.roster_events} listed with events`), "details should break down event rows: " + detailText);
-  const ocTake = await page.locator('.outcome-card .oc-row[data-key="takeon_shot_pct"] .oc-adj').getAttribute("title");
-  expect(/Adjusted role percentile: 6th.*small-sample.*ties/.test(ocTake) && !/shrinkage|higher than|of peers|% of/i.test(ocTake), "profile/card take-ons adjusted percentile must use small-sample and ties wording: " + ocTake);
-  const cmpTake = await page.locator('.cmp-mrow[data-key="takeon_shot_pct"] .cmp-pct').getAttribute("title");
-  expect(/Adjusted role percentile: 6th.*small-sample.*ties/.test(cmpTake) && !/shrinkage|higher than|of peers|% of/i.test(cmpTake), "comparison take-ons adjusted percentile must use small-sample and ties wording: " + cmpTake);
-  const tabText = await bodyText();
-  expect(!/covers \d+ of his \d+ appearances|\b\d+ of \d+ appearances\b/.test(tabText), "old appearance-only coverage wording should be gone");
-  expect(!new RegExp(`${eventRows} of ${eventRows}`).test(tabText), "never imply full coverage via event rows alone");
-  expect(!/shrinkage|mv_lost|mv_broken/i.test(tabText), "surface copy should avoid shrinkage and internal keys");
-  await noBug();
+  await fresh();
+  const snap = await snapshotPlayerApi(id);
+  try {
+    await go(`/player/${id}?league=EPL&season=2026&span=3&tab=outcomes`);
+    await page.waitForSelector(".contrib-card .cov-line", { timeout: 30000 });
+    expect(snap.profile && snap.outcomes, "the page should have consumed the profile and outcomes snapshot");
+    const profile = snap.profile;
+    const out = snap.outcomes;
+    const profileGames = profile.detail.player.games;
+    const eventRows = out.coverage.events;
+    const scopeSeasons = out.scope.seasons;
+    const eventSeasons = [...new Set(out.matches.filter((m) => m.events && scopeSeasons.includes(m.season)).map((m) => m.season))].sort();
+    const missing = scopeSeasons.filter((s) => !eventSeasons.includes(s));
+    expect(profileGames > eventRows, `the demo fixture should have profile games beyond event rows: ${profileGames} vs ${eventRows}`);
+    expect(scopeSeasons.length > eventSeasons.length, "the demo fixture should have a season without event rows");
+    expect(out.coverage.event_only === 0 && out.coverage.no_events === 0, "the base coverage fixture should have no event-only or no-event exceptions: " + JSON.stringify(out.coverage));
+    const expectedLine = `Event data: ${out.coverage.roster_events} of ${profileGames} games · ${eventSeasons.length} of ${scopeSeasons.length} seasons · Missing: ${missing.map(seasonText).join(", ")}`;
+    const snapshotLine = coverageLineFrom(profile, out);
+    expect(snapshotLine === expectedLine, `coverage helper should match expected line: ${JSON.stringify(snapshotLine)} vs ${JSON.stringify(expectedLine)}`);
+    const covLine = (await page.locator(".contrib-card .cov-line").innerText()).trim();
+    expect(covLine === expectedLine, `coverage should be one compact line: ${JSON.stringify(covLine)} vs ${JSON.stringify(expectedLine)}`);
+    expect((await page.locator(".cov-strip, .cov-cell").count()) === 0, "the five-cell coverage inspector should be gone");
+    const covDetails = page.locator(".cov-more");
+    expect((await covDetails.count()) === 1 && (await covDetails.getAttribute("open")) === null, "coverage details should be collapsed on demand");
+    await covDetails.locator("summary").click();
+    const detailText = await covDetails.innerText();
+    expect(detailText.includes("Profile total") && detailText.includes(`${profileGames} games`) && detailText.includes(`${profileGames - out.coverage.appearances} not listed`), "details should state profile games not listed: " + detailText);
+    expect(detailText.includes(`${eventRows}`) && detailText.includes(`${out.coverage.roster_events} listed with events`), "details should break down event rows: " + detailText);
+    const expectedTakeTitle = adjustedTakeTitleFrom(out);
+    const ocTake = await page.locator('.outcome-card .oc-row[data-key="takeon_shot_pct"] .oc-adj').getAttribute("title");
+    expect(ocTake === expectedTakeTitle && !/shrinkage|higher than|of peers|% of/i.test(ocTake), "profile/card take-ons adjusted percentile should match the consumed API percentile: " + ocTake + " vs " + expectedTakeTitle);
+    const cmpTake = await page.locator('.cmp-mrow[data-key="takeon_shot_pct"] .cmp-pct').getAttribute("title");
+    expect(cmpTake === expectedTakeTitle && !/shrinkage|higher than|of peers|% of/i.test(cmpTake), "comparison take-ons adjusted percentile should match the consumed API percentile: " + cmpTake + " vs " + expectedTakeTitle);
+    const tabText = await bodyText();
+    expect(!/covers \d+ of his \d+ appearances|\b\d+ of \d+ appearances\b/.test(tabText), "old appearance-only coverage wording should be gone");
+    expect(!new RegExp(`${eventRows} of ${eventRows}`).test(tabText), "never imply full coverage via event rows alone");
+    expect(!/shrinkage|mv_lost|mv_broken/i.test(tabText), "surface copy should avoid shrinkage and internal keys");
+    await noBug();
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
 
   await fresh();
-  await page.route("**/api/player/*/outcomes*", async (route) => {
-    const res = await route.fetch();
-    const body = await res.json();
-    if (body.available) {
-      body.scope = { ...body.scope, seasons: [2023, 2024, 2025], labels: ["2023/24", "2024/25", "2025/26"] };
-      body.matches = [...body.matches, { ...body.matches[0], i: 999, season: 2022, events: true }]; // out-of-scope season must not count
-    }
-    await route.fulfill({ json: body });
+  const mismatchSnap = await snapshotPlayerApi(id, {
+    outcomes: (body) => {
+      if (!body.available) return body;
+      return {
+        ...body,
+        scope: { ...body.scope, seasons: [2023, 2024, 2025], labels: ["2023/24", "2024/25", "2025/26"] },
+        matches: [...body.matches, { ...body.matches[0], i: 999, season: 2022, events: true }], // out-of-scope season must not count
+      };
+    },
   });
   try {
     await go(`/player/${id}?league=EPL&season=2026&span=3&tab=outcomes`);
     await page.waitForSelector(".contrib-card .cov-line", { timeout: 30000 });
+    expect(mismatchSnap.profile && mismatchSnap.outcomes, "the mismatch fixture should have consumed profile and outcomes snapshots");
     const line = (await page.locator(".contrib-card .cov-line").innerText()).trim();
-    expect(/Event data: \d+ event rows · Profile scope differs/.test(line), "an inconsistent profile scope should be labelled, not compared silently: " + line);
-    expect(line.includes(`${eventSeasons.length} of 3 seasons`) || /1 of 3 seasons/.test(line), "out-of-scope event seasons should not be counted as represented: " + line);
+    const expectedMismatch = coverageLineFrom(mismatchSnap.profile, mismatchSnap.outcomes);
+    const mScope = [...mismatchSnap.outcomes.scope.seasons].map(Number).sort((a, b) => a - b);
+    const mEventSeasons = [...new Set(mismatchSnap.outcomes.matches
+      .filter((m) => m.events && mScope.includes(Number(m.season)))
+      .map((m) => Number(m.season)))].sort((a, b) => a - b);
+    const mMissing = mScope.filter((s) => !mEventSeasons.includes(s));
+    expect(expectedMismatch.includes(`${mEventSeasons.length} of ${mScope.length} seasons`) && expectedMismatch.includes(`Missing: ${mMissing.map(seasonText).join(", ")}`),
+      "mismatch fixture should compute exact represented and missing seasons, including zero represented: " + expectedMismatch);
+    expect(line === expectedMismatch, `mismatched scope should show exact coverage from the consumed snapshot: ${JSON.stringify(line)} vs ${JSON.stringify(expectedMismatch)}`);
     const more = page.locator(".cov-more");
     expect((await more.count()) === 1, "a mismatched scope should have coverage details");
     await more.locator("summary").click();
-    expect(/scope differs; not compared/.test(await more.innerText()), "details should say the profile scope differs and is not compared: " + (await more.innerText()));
+    const details = await more.innerText();
+    const mismatchProfileGames = mismatchSnap.profile.detail.player.games;
+    expect(details.includes(`Profile total ${mismatchProfileGames} games · scope differs; not compared`), "details should say the profile scope differs and is not compared: " + details);
     expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
@@ -1036,49 +1132,68 @@ await check("actions led to match tables are compact with sticky fixture and key
 });
 await check("actions led to fits desktop 1088 without clipped numbers or scales", async () => {
   await fresh({ width: 1088, height: 900 });
-  await go("/player/100844?league=EPL&season=2026&span=3&tab=outcomes");
-  await page.waitForSelector(".oc-table", { timeout: 30000 });
-  await page.waitForSelector(".cmp-matrix", { timeout: 30000 });
-  const fit = await page.evaluate(() => {
-    const scroll = document.querySelector(".oc-scroll");
-    const table = document.querySelector(".oc-table");
-    const ocCells = [...document.querySelectorAll(".oc-table th, .oc-table td")].filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => `${c.className}:${c.innerText}`);
-    const numericClipped = [...document.querySelectorAll(".oc-table td.num")].filter((c) => c.scrollWidth > c.clientWidth + 1 || getComputedStyle(c).textOverflow === "ellipsis").map((c) => c.innerText);
-    const cmp = document.querySelector(".cmp-matrix");
-    const cmpCells = [...document.querySelectorAll(".cmp-mhead > span, .cmp-mrow > span")].filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => `${c.className}:${c.innerText}`);
-    const namesClipped = [...document.querySelectorAll(".cmp-best-name")].filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => c.innerText);
-    const scales = [...document.querySelectorAll(".ref-scale")].map((e) => e.innerText.replace(/\s+/g, " ").trim());
-    const markerOut = [];
-    for (const dist of document.querySelectorAll(".cmp-dist")) {
-      const box = dist.getBoundingClientRect();
-      for (const m of dist.querySelectorAll(".ref-him, .ref-best")) {
-        const b = m.getBoundingClientRect();
-        if (b.width > 0 && (b.left < box.left - 0.5 || b.right > box.right + 0.5)) markerOut.push(m.className);
+  const snap = await snapshotPlayerApi(100844);
+  try {
+    await go("/player/100844?league=EPL&season=2026&span=3&tab=outcomes");
+    await page.waitForSelector(".oc-table", { timeout: 30000 });
+    await page.waitForSelector(".cmp-matrix", { timeout: 30000 });
+    expect(snap.profile && snap.outcomes, "the page should have consumed the profile and outcomes snapshot");
+    const fit = await page.evaluate(() => {
+      const scroll = document.querySelector(".oc-scroll");
+      const table = document.querySelector(".oc-table");
+      const ocCells = [...document.querySelectorAll(".oc-table th, .oc-table td")].filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => `${c.className}:${c.innerText}`);
+      const numericClipped = [...document.querySelectorAll(".oc-table td.num")].filter((c) => c.scrollWidth > c.clientWidth + 1 || getComputedStyle(c).textOverflow === "ellipsis").map((c) => c.innerText);
+      const cmp = document.querySelector(".cmp-matrix");
+      const cmpCells = [...document.querySelectorAll(".cmp-mhead > span, .cmp-mrow > span")].filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => `${c.className}:${c.innerText}`);
+      const namesClipped = [...document.querySelectorAll(".cmp-best-name")].filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => c.innerText);
+      const scales = [...document.querySelectorAll(".ref-scale")].map((e) => e.innerText.replace(/\s+/g, " ").trim());
+      const markerOut = [];
+      for (const dist of document.querySelectorAll(".cmp-dist")) {
+        const box = dist.getBoundingClientRect();
+        for (const m of dist.querySelectorAll(".ref-him, .ref-best")) {
+          const b = m.getBoundingClientRect();
+          if (b.width > 0 && (b.left < box.left - 0.5 || b.right > box.right + 0.5)) markerOut.push(m.className);
+        }
       }
-    }
-    return {
-      ocScrollW: scroll.scrollWidth, ocClientW: scroll.clientWidth, tableW: table.scrollWidth, tableCW: table.clientWidth, ocCells, numericClipped,
-      cmpScrollW: cmp.scrollWidth, cmpClientW: cmp.clientWidth, cmpCells, namesClipped, scales, markerOut,
-      playerAlign: getComputedStyle(document.querySelector(".cmp-mhead > span:nth-child(2)")).textAlign,
-    };
-  });
-  expect(fit.ocScrollW <= fit.ocClientW + 1 && fit.tableW <= fit.tableCW + 1, "outcome sheet should fit 1088 without horizontal scroll: " + JSON.stringify(fit));
-  expect(fit.ocCells.length === 0 && fit.numericClipped.length === 0, "no outcome sheet number or label should be clipped at 1088: " + JSON.stringify(fit));
-  expect(fit.cmpScrollW <= fit.cmpClientW + 1 && fit.cmpCells.length === 0 && fit.namesClipped.length === 0, "comparison matrix should not clip numbers, thresholds or names at 1088: " + JSON.stringify(fit));
-  expect(fit.scales.length === 7 && fit.scales.every((s) => /^0% \d+%$/.test(s)), "each comparison row should show its scale maximum: " + fit.scales.join(", "));
-  expect(fit.markerOut.length === 0, "distribution markers should stay inside their cells at 1088: " + fit.markerOut.join(","));
-  expect(fit.playerAlign === "right", "Player heading should align right with numbers");
-  const covLine = (await page.locator(".cov-line").innerText()).trim();
-  expect(covLine === "Event data: 65 of 101 games · 2 of 3 seasons · Missing: 2024/25", "coverage line should remain one compact line at 1088: " + covLine);
-  await go("/player/100844?league=EPL&season=2026&span=3");
-  await page.waitForSelector(".outcome-card .oc-table", { timeout: 30000 });
-  const prof = await page.evaluate(() => {
-    const s = document.querySelector(".oc-scroll"), t = document.querySelector(".oc-table");
-    return { sw: s.scrollWidth, cw: s.clientWidth, tw: t.scrollWidth, tcw: t.clientWidth, clipped: [...document.querySelectorAll(".oc-table td.num")].filter((c) => c.scrollWidth > c.clientWidth + 1).length };
-  });
-  expect(prof.sw <= prof.cw + 1 && prof.tw <= prof.tcw + 1 && prof.clipped === 0, "profile outcome sheet should fit 1088 without clipped numbers: " + JSON.stringify(prof));
-  await noBug();
-  expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+      const covEl = document.querySelector(".cov-line");
+      const covCs = getComputedStyle(covEl);
+      const covLh = parseFloat(covCs.lineHeight) || parseFloat(covCs.fontSize) * 1.4;
+      const range = document.createRange();
+      range.selectNodeContents(covEl);
+      const covRects = [...range.getClientRects()].filter((r) => r.width > 0.5);
+      const covTops = [...new Set(covRects.map((r) => Math.round(r.top)))];
+      return {
+        ocScrollW: scroll.scrollWidth, ocClientW: scroll.clientWidth, tableW: table.scrollWidth, tableCW: table.clientWidth, ocCells, numericClipped,
+        cmpScrollW: cmp.scrollWidth, cmpClientW: cmp.clientWidth, cmpCells, namesClipped, scales, markerOut,
+        playerAlign: getComputedStyle(document.querySelector(".cmp-mhead > span:nth-child(2)")).textAlign,
+        cov: {
+          text: covEl.innerText.trim(), lines: covTops.length, height: covEl.getBoundingClientRect().height, lh: covLh,
+          sw: covEl.scrollWidth, cw: covEl.clientWidth,
+        },
+      };
+    });
+    expect(fit.ocScrollW <= fit.ocClientW + 1 && fit.tableW <= fit.tableCW + 1, "outcome sheet should fit 1088 without horizontal scroll: " + JSON.stringify(fit));
+    expect(fit.ocCells.length === 0 && fit.numericClipped.length === 0, "no outcome sheet number or label should be clipped at 1088: " + JSON.stringify(fit));
+    expect(fit.cmpScrollW <= fit.cmpClientW + 1 && fit.cmpCells.length === 0 && fit.namesClipped.length === 0, "comparison matrix should not clip numbers, thresholds or names at 1088: " + JSON.stringify(fit));
+    expect(fit.scales.length === 7 && fit.scales.every((s) => /^0% \d+%$/.test(s)), "each comparison row should show its scale maximum: " + fit.scales.join(", "));
+    expect(fit.markerOut.length === 0, "distribution markers should stay inside their cells at 1088: " + fit.markerOut.join(","));
+    expect(fit.playerAlign === "right", "Player heading should align right with numbers");
+    const expectedCov = coverageLineFrom(snap.profile, snap.outcomes);
+    expect(fit.cov.text === expectedCov, "coverage line should show the exact consumed coverage at 1088: " + JSON.stringify(fit.cov.text) + " vs " + JSON.stringify(expectedCov));
+    expect(fit.cov.lines === 1 && fit.cov.height <= fit.cov.lh * 1.5 && fit.cov.sw <= fit.cov.cw + 1,
+      "coverage should render on one compact line at 1088: " + JSON.stringify(fit.cov));
+    await go("/player/100844?league=EPL&season=2026&span=3");
+    await page.waitForSelector(".outcome-card .oc-table", { timeout: 30000 });
+    const prof = await page.evaluate(() => {
+      const s = document.querySelector(".oc-scroll"), t = document.querySelector(".oc-table");
+      return { sw: s.scrollWidth, cw: s.clientWidth, tw: t.scrollWidth, tcw: t.clientWidth, clipped: [...document.querySelectorAll(".oc-table td.num")].filter((c) => c.scrollWidth > c.clientWidth + 1).length };
+    });
+    expect(prof.sw <= prof.cw + 1 && prof.tw <= prof.tcw + 1 && prof.clipped === 0, "profile outcome sheet should fit 1088 without clipped numbers: " + JSON.stringify(prof));
+    await noBug();
+    expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
 });
 await check("actions led to distinguishes no shots from missing xG", async () => {
   const id = await eventPlayer();
