@@ -1,6 +1,6 @@
 // Pure wording and reference-strip helpers for player outcomes. No DOM or data access.
 
-import { int, nf, ordinal, pct } from "./format.js";
+import { int, nf, ordinal, pct, seasonLabel } from "./format.js";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const isFiniteNumber = (v) => typeof v === "number" && Number.isFinite(v);
@@ -113,7 +113,7 @@ export function spanTotalLabel(seasonCount) {
 /** Adjusted role percentiles come from the registry's shrunk estimate with shared ties: never a raw-share rank. */
 export function adjustedPctTitle(pct, { lowerIsBetter = false } = {}) {
   const p = ordinal(Math.round(pct));
-  return `Adjusted role percentile: ${p} (shrinkage and shared ties; not a raw share rank${lowerIsBetter ? "; lower is better" : ""})`;
+  return `Adjusted role percentile: ${p} (small-sample adjustment, shared ties; not a raw share rank${lowerIsBetter ? "; lower is better" : ""})`;
 }
 
 /** One cell for the comparison matrix: adjusted percentile when available, else a concise qualification state with full detail on hover. */
@@ -159,7 +159,9 @@ export function xgImpact(impact, { available = true } = {}) {
  * (never added twice) and are reported separately; games with no listed row are counted from the profile total instead of
  * being assumed to have identified rows.
  */
-export function coverageSummary({ coverage, matches = [], seasons = [], profileGames = null, profileSeasons = null } = {}) {
+export function coverageSummary({
+  coverage, matches = [], seasons = [], league = null, profileGames = null, profileSeasons = null, profileLeague = null,
+} = {}) {
   const c = coverage || {};
   const listedWithEvents = isFiniteNumber(c.roster_events) ? c.roster_events : 0;
   const eventOnly = isFiniteNumber(c.event_only) ? c.event_only : 0;
@@ -168,23 +170,81 @@ export function coverageSummary({ coverage, matches = [], seasons = [], profileG
   const listed = isFiniteNumber(c.appearances) ? c.appearances : 0;
   const listedNoEvents = isFiniteNumber(c.no_events) ? c.no_events : Math.max(0, listed - listedWithEvents);
   const scopeSeasons = [...new Set((seasons || []).map(Number).filter(Number.isFinite))].sort((a, b) => a - b);
-  const eventSeasons = [...new Set((matches || [])
+  const allEventSeasons = [...new Set((matches || [])
     .filter((m) => m?.events && m.season != null)
     .map((m) => Number(m.season))
     .filter(Number.isFinite))].sort((a, b) => a - b);
+  // Represented seasons are those with event rows inside the selected scope: out-of-scope rows never count.
+  const eventSeasons = allEventSeasons.filter((s) => scopeSeasons.includes(s));
   const missingSeasons = scopeSeasons.filter((s) => !eventSeasons.includes(s));
   const profileTotal = isFiniteNumber(profileGames) ? profileGames : null;
-  const profileSameScope = Array.isArray(profileSeasons)
+  const profileSameSeasons = Array.isArray(profileSeasons)
     && profileSeasons.length === scopeSeasons.length
     && [...profileSeasons].map(Number).sort((a, b) => a - b).every((s, i) => s === scopeSeasons[i]);
+  const profileSameLeague = league == null && profileLeague == null
+    ? true
+    : Boolean(league && profileLeague && String(league) === String(profileLeague));
+  const profileSameScope = profileSameSeasons && profileSameLeague;
   const profileComparable = profileSameScope && profileTotal != null;
   const profileNotListed = profileComparable ? Math.max(0, profileTotal - listed) : null;
   const listedExceedsProfile = profileComparable && listed > profileTotal;
   return {
     eventRows, listed, listedWithEvents, listedNoEvents, eventOnly,
     eventSeasons, scopeSeasons, missingSeasons, seasonCount: scopeSeasons.length, representedCount: eventSeasons.length,
-    profileTotal, profileSameScope, profileComparable, profileNotListed, listedExceedsProfile,
+    profileTotal, profileSameLeague, profileSameSeasons, profileSameScope, profileComparable, profileNotListed, listedExceedsProfile,
   };
+}
+
+/** One compact line of event coverage: profile games when comparable, otherwise event rows, plus only the exceptions needed. */
+export function coverageLine(cov) {
+  const comparableGames = cov.profileComparable && !cov.listedExceedsProfile;
+  const main = comparableGames
+    ? `${int(cov.listedWithEvents)} of ${int(cov.profileTotal)} games`
+    : `${int(cov.eventRows)} event rows`;
+  const extras = [];
+  if (cov.profileTotal != null && !cov.profileSameScope) extras.push("Profile scope differs");
+  else if (cov.listedExceedsProfile) extras.push("Profile total below listed rows");
+  if (cov.eventOnly > 0) extras.push(`${int(cov.eventOnly)} event-only ${cov.eventOnly === 1 ? "row" : "rows"}`);
+  if (cov.listedNoEvents > 0) extras.push(`${int(cov.listedNoEvents)} listed without event data`);
+  if (cov.missingSeasons.length) {
+    extras.push(`${cov.representedCount} of ${cov.seasonCount} seasons`);
+    extras.push(`Missing: ${cov.missingSeasons.map((s) => seasonLabel(s)).join(", ")}`);
+  }
+  return [`Event data: ${main}`, ...extras].join(" · ");
+}
+
+/** Extra coverage counts, shown only on demand when there is something beyond the compact line. */
+export function coverageDetails(cov) {
+  const rows = [];
+  const listedBits = [`${int(cov.listedWithEvents)} listed with events`];
+  if (cov.listedNoEvents > 0) listedBits.push(`${int(cov.listedNoEvents)} listed without event data`);
+  if (cov.eventOnly > 0) listedBits.push(`${int(cov.eventOnly)} event-only`);
+  rows.push({ label: "Event rows", text: `${int(cov.eventRows)}: ${listedBits.join(" · ")}` });
+  if (cov.eventOnly > 0) rows.push({ label: "Event-only", text: "not counted as profile games; unlinked included" });
+  if (cov.profileTotal != null) {
+    if (!cov.profileSameScope) rows.push({ label: "Profile total", text: `${int(cov.profileTotal)} games · scope differs; not compared` });
+    else if (cov.listedExceedsProfile) rows.push({ label: "Profile total", text: `${int(cov.profileTotal)} games · below listed appearances` });
+    else rows.push({ label: "Profile total", text: `${int(cov.profileTotal)} games · ${int(cov.profileNotListed)} not listed` });
+  }
+  return rows;
+}
+
+export function coverageHasDetails(cov) {
+  return cov.eventOnly > 0 || cov.listedNoEvents > 0
+    || (cov.profileTotal != null && (!cov.profileSameScope || cov.listedExceedsProfile || (cov.profileComparable && cov.profileNotListed > 0)));
+}
+
+/** Suppressed pools (under 8 qualifiers) are unavailable, never shown as zero qualifiers. */
+export function poolQualification(view, baseline, roleLabel = "role") {
+  const min = baseline?.min_attempts;
+  const roleN = view?.role?.n;
+  const leagueN = view?.league?.n;
+  const text = `${roleN ?? "–"} / ${leagueN ?? "–"} · min ${min ?? "–"}`;
+  const rolePart = roleN != null ? `${roleN} ${roleLabel}` : "insufficient role qualifiers";
+  const leaguePart = leagueN != null ? `${leagueN} league` : "insufficient league qualifiers";
+  const unit = baseline?.unit ? ` ${baseline.unit}` : "";
+  const title = `Qualified: ${rolePart} · ${leaguePart} · min. ${min ?? "–"}${unit}`;
+  return { text, title };
 }
 
 export function xgText(xg) {

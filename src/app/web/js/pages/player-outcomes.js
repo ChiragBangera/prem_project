@@ -7,9 +7,16 @@ import { Card, EmptyState, Notice, Segmented, Select, Skeleton, Stat, matchHref,
 import { DataTable } from "../ui/table.js";
 import { OutcomeCard, ReferenceStrip } from "../ui/outcomes.js";
 import {
-  adjustedPercentile, countShare, coverageSummary, entryShareText, hisText, impactSharePct, kindCounts, leaderVolume,
-  normalizeItem, pctText, posLabel, shortSeason, spanTotalLabel, summaryForKind, xgImpact,
+  adjustedPercentile, countShare, coverageDetails, coverageHasDetails, coverageLine, coverageSummary, entryShareText,
+  hisText, impactSharePct, kindCounts, leaderVolume, normalizeItem, pctText, poolQualification, posLabel, shortSeason,
+  spanTotalLabel, summaryForKind, xgImpact,
 } from "../lib/outcomes.js";
+
+const MATCH_HELP = {
+  what: "One row per match for the picked kind, with the sticky fixture (short year on multi-season rows), result and minutes, total, team shot, share, team loss ≤3 where counted, and neither or no shot. Matches without event data say so and are excluded from the total, never zero. The totals footer names the season span and reconciles with the shared breakdown above.",
+  good: "Click Date or Opponent in the sticky fixture header — or any heading — to sort; the focused heading is a real button with aria-sort.",
+  bad: "Event-only rows have no listed lineup appearance and may have no match report link; they use event minutes for per-90 rates. Shares from under 5 actions carry a title instead of a readable share.",
+};
 
 const RESULT = { w: "W", d: "D", l: "L" };
 const resultLetter = (r) => RESULT[r] || "–";
@@ -93,20 +100,14 @@ function ContributionSummary({ d, profile }) {
     coverage: d.coverage,
     matches: d.matches,
     seasons: d.scope?.seasons,
+    league: d.scope?.league,
     profileGames: profile?.detail?.player?.games,
     profileSeasons: profile?.scope?.seasons,
+    profileLeague: profile?.scope?.league,
   });
-  const profileSub = cov.profileTotal == null
-    ? "not available"
-    : !cov.profileSameScope
-      ? "different scope"
-      : cov.listedExceedsProfile
-        ? "listed > profile"
-        : `${cov.profileNotListed} not listed`;
-  const profileWarn = cov.profileTotal != null && (!cov.profileSameScope || cov.listedExceedsProfile);
-  const missingText = cov.missingSeasons.length
-    ? `missing ${cov.missingSeasons.map((s) => shortSeason(s)).join(", ")}`
-    : cov.seasonCount ? "all selected seasons" : "no seasons";
+  const covText = coverageLine(cov);
+  const covRest = covText.startsWith("Event data: ") ? covText.slice("Event data: ".length) : covText;
+  const details = coverageHasDetails(cov) ? coverageDetails(cov) : [];
   const coverageNote = !hasShotData
     ? "No shot impact data"
     : partial
@@ -114,36 +115,26 @@ function ContributionSummary({ d, profile }) {
       : null;
   return html`<${Card} class="contrib-card" title="Contribution summary">
     <div class="contrib-body">
-      <div class="cov-strip" role="group" aria-label="Event data coverage">
-        <div class="cov-cell cov-event-rows" title="Every match row with event data: listed appearances plus event-only rows, counted once">
-          <span class="cov-label">Event rows</span><b class="cov-value num">${int(cov.eventRows)}</b><span class="cov-sub xsmall muted">listed + event-only</span>
-        </div>
-        <div class="cov-cell cov-listed" title="Lineup/appearance rows listed in the table, with or without event data">
-          <span class="cov-label">Listed appearances</span><b class="cov-value num">${int(cov.listed)}</b><span class="cov-sub xsmall muted">${int(cov.listedWithEvents)} with events · ${int(cov.listedNoEvents)} without</span>
-        </div>
-        <div class="cov-cell cov-event-only" title="Event-log matches without a listed lineup appearance; unlinked records are included">
-          <span class="cov-label">Event-only</span><b class="cov-value num">${int(cov.eventOnly)}</b><span class="cov-sub xsmall muted">unlinked included</span>
-        </div>
-        <div class="cov-cell cov-profile-games" title="Profile total across the selected span; listed appearances are only compared when the scope matches">
-          <span class="cov-label">Profile games</span><b class="cov-value num">${cov.profileTotal == null ? "–" : int(cov.profileTotal)}</b><span class=${cls("cov-sub xsmall", profileWarn ? "warn-text" : "muted")}>${profileSub}</span>
-        </div>
-        <div class="cov-cell cov-seasons" title="Seasons with at least one match row with event data, out of the selected seasons">
-          <span class="cov-label">Seasons with events</span><b class="cov-value num">${cov.representedCount} / ${cov.seasonCount}</b><span class="cov-sub xsmall muted">${missingText}</span>
-        </div>
-      </div>
       <div class="tiles impact-tiles">
         <${Stat} label="Shots from his moves" value=${hasShotData ? int(imp.shots ?? 0) : "–"}
-          sub=${!hasShotData ? "no shot impact data" : (imp.shots ?? 0) === 0 ? "no shots from his moves" : "moves he was part of"}
+          sub=${!hasShotData ? "no shot impact data" : (imp.shots ?? 0) === 0 ? "no shots from his moves" : null}
           title="Involvement: the shots his side took after moves he was part of." />
         <${Stat} label="xG from his moves" value=${hasShotData ? xg.value : "–"} sub=${xg.note}
           title="Understat's shot xG for the shots his moves came to; unknown xG is never shown as zero." />
         <${Stat} label="Share of his side's shots" value=${hasShotData ? shareText(imp, "shot") : "–"}
           sub=${hasShotData ? "whole team · all minutes" : "no shot impact data"}
           title="His side's whole-match shots after moves he was part of, including minutes he was off the pitch." />
-        <${Stat} label="Moves lost / ended per 90" value=${`${per90(d.summary.lost)} / ${per90(d.summary.broken)}`} sub="per 90 event minutes"
+        <${Stat} label="Moves lost / ended per 90" value=${`${per90(d.summary.lost)} / ${per90(d.summary.broken)}`}
           title="Moves that ended with him losing the ball, and opponents' moves he ended, per 90 minutes of event data." />
       </div>
       ${coverageNote ? html`<p class="impact-coverage xsmall muted">${coverageNote}</p>` : null}
+      <div class="cov-block">
+        <p class="cov-line xsmall"><b>Event data:</b> ${covRest}</p>
+        ${details.length ? html`<details class="cov-more xsmall muted">
+          <summary>Coverage details</summary>
+          <div class="cov-detail">${details.map((row) => html`<span class="cov-detail-item"><b>${row.label}</b> ${row.text}</span>`)}</div>
+        </details>` : null}
+      </div>
     </div>
   </${Card}>`;
 }
@@ -164,14 +155,14 @@ function MatchByMatch({ d, ok, kind, setOk }) {
       },
     },
     {
-      key: "shot", label: "Shot", num: true,
-      title: "Came to a shot: the move ended in a shot, or won a corner, free kick or penalty that did.",
+      key: "shot", label: "Team shot", num: true,
+      title: "Team shot: the same move came to a shot, or the corner, free kick or penalty restart it won did.",
       value: (r) => counts(r)?.shot ?? null,
       render: (r) => (counts(r) ? counts(r).shot : dash),
     },
     {
       key: "share", label: "Share", num: true,
-      title: "Share of this kind of action that came to a shot. Shares from under 5 actions are faded.",
+      title: "Share of this kind of action whose move came to a team shot. Shares from under 5 actions carry a title only.",
       value: (r) => {
         const c = counts(r);
         return c && c.shotShare != null ? c.shotShare : null;
@@ -184,8 +175,8 @@ function MatchByMatch({ d, ok, kind, setOk }) {
       },
     },
     ...(kind.counters.lost ? [{
-      key: "lost", label: "Lost ≤3", num: true,
-      title: "His side lost the ball within three more actions after it (team loss, not necessarily his error).",
+      key: "lost", label: "Team loss ≤3", num: true,
+      title: "Team loss ≤3: his side lost the ball within three more actions after it (not necessarily his error).",
       value: (r) => counts(r)?.lost ?? null,
       render: (r) => (counts(r) ? (counts(r).lost ?? "–") : dash),
     }] : []),
@@ -198,21 +189,21 @@ function MatchByMatch({ d, ok, kind, setOk }) {
     reportColumn(d),
   ];
   const item = summaryForKind(d.summary, ok);
-  const total = item ? normalizeItem(item) : null;
+  const total = item && (item.n ?? 0) > 0 ? normalizeItem(item) : null;
   const seasons = (d.scope.seasons || []).length;
-  return html`<${Card} flush title="Match by match" actions=${kindPicker(d.kinds, ok, setOk)}>
+  return html`<${Card} flush title="Match by match" info=${MATCH_HELP} actions=${kindPicker(d.kinds, ok, setOk)}>
     <${DataTable} columns=${cols} rows=${d.matches} rowKey=${(r) => r.i} initialSort=${{ key: "date", dir: "desc" }} dense maxHeight="460px"
       caption=${`${kind.label}, match by match`} rowClass=${(r) => (r.events ? "" : "row-muted")} />
     <div class="table-total xsmall">
       <b class="tt-label">${spanTotalLabel(seasons)}</b>
       ${total ? html`
         <span class="tt-item"><span class="muted">Total</span> <b class="num">${int(total.n)}</b></span>
-        <span class="tt-item"><span class="muted">Shot</span> <b class="num">${countShare(total.shot, total.n).text}</b></span>
+        <span class="tt-item"><span class="muted">Team shot</span> <b class="num">${countShare(total.shot, total.n).text}</b></span>
         ${total.lost != null
-          ? html`<span class="tt-item"><span class="muted">Lost ≤3</span> <b class="num">${countShare(total.lost, total.n).text}</b></span>
+          ? html`<span class="tt-item"><span class="muted">Team loss ≤3</span> <b class="num">${countShare(total.lost, total.n).text}</b></span>
               <span class="tt-item"><span class="muted">Neither</span> <b class="num">${countShare(total.other, total.n).text}</b></span>`
           : html`<span class="tt-item"><span class="muted">No shot</span> <b class="num">${countShare(total.other, total.n).text}</b></span>`}
-        <span class="tt-note muted">shares under 5 actions faded</span>`
+        `
         : html`<span class="tt-item muted">No actions of this kind in the event data</span>`}
     </div>
   </${Card}>`;
@@ -231,7 +222,7 @@ function Impact({ d }) {
     },
     {
       key: "moves_shot", label: "Moves → shot", band: "Moves he was part of", num: true,
-      title: "Moves that came to a shot (counts moves).",
+      title: "Moves that came to a team shot (counts moves).",
       value: (r) => (r.events ? (r.impact?.moves_shot ?? r.counters?.mv_shot_in ?? null) : null),
       render: (r) => (r.events ? (r.impact?.moves_shot ?? r.counters?.mv_shot_in ?? "–") : dash),
     },
@@ -278,13 +269,13 @@ function Impact({ d }) {
     },
     {
       key: "moves_lost", label: "Lost", band: "Lost / won", num: true,
-      title: "Moves he lost (mv_lost): moves that ended with him losing the ball.",
+      title: "Moves that ended with him losing the ball.",
       value: (r) => (r.events ? (r.impact?.moves_lost ?? r.counters?.mv_lost ?? null) : null),
       render: (r) => (r.events ? (r.impact?.moves_lost ?? r.counters?.mv_lost ?? "–") : dash),
     },
     {
       key: "moves_broken", label: "Ended", band: "Lost / won", num: true,
-      title: "Opponents' moves he ended (mv_broken).",
+      title: "Opponents' moves he ended.",
       value: (r) => (r.events ? (r.impact?.moves_broken ?? r.counters?.mv_broken ?? null) : null),
       render: (r) => (r.events ? (r.impact?.moves_broken ?? r.counters?.mv_broken ?? "–") : dash),
     },
@@ -293,7 +284,6 @@ function Impact({ d }) {
   return html`<${Card} flush title="His impact on each match">
     <${DataTable} columns=${cols} rows=${d.matches} rowKey=${(r) => r.i} initialSort=${{ key: "date", dir: "desc" }} dense compact maxHeight="460px"
       caption="His impact on each match" rowClass=${(r) => (r.events ? "" : "row-muted")} />
-    <div class="card-foot xsmall impact-foot">Team shares: whole match, all minutes · Moves → shot counts moves; Shots counts unique shots · Understat xG only, known count shown.</div>
   </${Card}>`;
 }
 
@@ -324,19 +314,15 @@ function Compare({ d, oc, setOc }) {
     const best = view.league?.best || null;
     const bestCount = best ? (best.shot ?? best.lost) : null;
     const bestFraction = best && best.n > 0 && Number.isFinite(bestCount) ? bestCount / best.n : best?.value;
-    const min = baseline.min_attempts;
-    const roleN = view.role?.n;
-    const leagueN = view.league?.n;
-    const poolText = `${roleN ?? "–"} / ${leagueN ?? "–"} · min ${min ?? "–"}`;
-    const poolTitle = `Qualified: ${roleN ?? 0} ${roleLabel} · ${leagueN ?? 0} league · min. ${min ?? "–"}${baseline.unit ? ` ${baseline.unit}` : ""}`;
-    const actionLabel = baseline.key === "progact_shot_pct" ? "Passes + carries" : baseline.label;
+    const pool = poolQualification(view, baseline, roleLabel);
+    const actionLabel = baseline.key === "progact_shot_pct" ? "Progressive P+C" : baseline.label;
     rows.push(html`<div class="cmp-mrow" role="row" key=${baseline.key} data-key=${baseline.key}>
       <span class="cmp-action" role="cell" title=${baseline.label}>${actionLabel}${baseline.estimate ? html` <span class="oc-est" title="Estimated from the order of events">(est.)</span>` : null}</span>
       <span class="cmp-player num" role="cell">${hisText(view, baseline)}</span>
       <span class="cmp-role" role="cell"><${BestCell} pool=${view.role} roleLabel=${roleLabel} unit=${baseline.unit} /></span>
       <span class="cmp-league" role="cell"><${BestCell} pool=${view.league} roleLabel=${roleLabel} unit=${baseline.unit} league=${true} /></span>
       <span class=${cls("cmp-pct num", pct.state !== "adjusted" && "muted")} role="cell" title=${pct.title} data-state=${pct.state}>${pct.short}</span>
-      <span class="cmp-pool" role="cell" title=${poolTitle}>${poolText}</span>
+      <span class="cmp-pool" role="cell" title=${pool.title}>${pool.text}</span>
       <span class="cmp-dist" role="cell"><${ReferenceStrip} his=${hisFraction} p25=${view.league?.p25} median=${view.league?.median} p75=${view.league?.p75}
         best=${bestFraction} name=${best?.name} unit=${baseline.unit} lowerIsBetter=${oc === "lost"} /></span>
     </div>`);
@@ -347,10 +333,10 @@ function Compare({ d, oc, setOc }) {
     ${rows.length ? html`<div class="cmp-matrix" role="table" aria-label="League comparison">
       <div class="cmp-mhead" role="row">
         <span role="columnheader">Action</span>
-        <span role="columnheader">Player <span class="muted">n · %</span></span>
+        <span role="columnheader" class="num">Player <span class="muted">n · %</span></span>
         <span role="columnheader">Role med · best</span>
         <span role="columnheader">League med · best</span>
-        <span role="columnheader" class="num" title="Adjusted role percentile (shrinkage and shared ties; not a raw share rank)">Adj pct</span>
+        <span role="columnheader" class="num" title="Adjusted role percentile (small-sample adjustment, shared ties; not a raw share rank)">Adj pct</span>
         <span role="columnheader" title="Qualified pool: role / league · minimum attempts">Pool R/L · min</span>
         <span role="columnheader">Distribution</span>
       </div>
@@ -362,7 +348,6 @@ function Compare({ d, oc, setOc }) {
       <span class="cmp-key best"></span>league best
       <span class="cmp-key him"></span>him
       ${oc === "lost" ? html`<span class="cmp-lower">lower is better</span>` : null}
-      <span class="cmp-legend-note">Adj pct = adjusted role percentile (shrinkage, shared ties), not raw rank; raw league rank is in the leaders table below.</span>
     </div>
   </${Card}>`;
 }
@@ -388,7 +373,11 @@ function Leaders({ d, ok, kind, setOk, oc, setOc }) {
     { key: "team", label: "Team", value: (e) => e.team, render: (e) => e.team },
     { key: "role", label: "Role", value: (e) => posLabel(e.group), render: (e) => posLabel(e.group) },
     { key: "share", label: "Share", num: true, value: (e) => e.value, render: (e) => entryShareText(e) },
-    { key: "volume", label: "Volume", num: true, value: (e) => (lv === "lost" ? e.lost : e.shot) ?? 0, render: (e) => leaderVolume(e, baseline?.unit) },
+    {
+      key: "volume", label: "Volume", num: true, title: `Volume: ${baseline?.unit || "actions"}`,
+      value: (e) => (lv === "lost" ? e.lost : e.shot) ?? 0,
+      render: (e) => `${int(lv === "lost" ? e.lost : e.shot)} of ${int(e.n)}`,
+    },
   ];
   let status = null;
   if (!view || league == null) status = html`<p class="muted">Not enough qualified players yet.</p>`;
@@ -408,10 +397,7 @@ function Leaders({ d, ok, kind, setOk, oc, setOc }) {
     </div>`}>
     ${leaders.length ? html`<${DataTable} columns=${cols} rows=${leaders} rowKey=${(r) => `${r.rank}-${r.id}`} dense
       caption=${`League leaders: ${baseline?.label || kind.label}`} rowClass=${(r) => (r.is_player ? "his-row" : "")} />` : null}
-    <div class="card-foot xsmall leaders-foot">
-      ${status}
-      <p class="muted">Raw league rank: qualified pool + min. attempts. Adjusted role pct (comparison) uses shrinkage and shared ties.</p>
-    </div>
+    ${status ? html`<div class="card-foot xsmall leaders-foot">${status}</div>` : null}
   </${Card}>`;
 }
 

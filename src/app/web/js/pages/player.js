@@ -447,7 +447,8 @@ function PlayerView({ d, id, tab, span, setSpan }) {
             tip: html`<${Tip} title=${x.label} sub=${readBar(x, `${detail.group_label.toLowerCase()}s`) || `${detail.group_label}s with enough minutes`} rows=${[{ label: "Value", value: metricValue(x, x.value) }, { label: "Percentile", value: x.pct == null ? "–" : Math.round(x.pct) }, { label: "Rank", value: x.rank ? `${x.rank} of ${p.pool_n}` : "–" }]} />` }))} />` : html`<${EmptyState} compact title="Not ranked" text="Goalkeepers and players under the minute threshold are not ranked." />`}
         </${Card}>
       </div>
-      <${OutcomeCard} o=${detail.outcomes} events=${detail.events} groupLabel=${detail.group_label} onOpen=${() => setQuery({ tab: "outcomes" }, { replace: false })} />
+      <${OutcomeCard} o=${detail.outcomes} events=${detail.events} groupLabel=${detail.group_label} sub=${`${plural(detail.events?.matches ?? 0, "match", "matches")} with event data`}
+        onOpen=${() => setQuery({ tab: "outcomes" }, { replace: false })} />
       <${EventNote} ev=${detail.events} />
       ${detail.blocks.length ? html`<${AllMetrics} blocks=${detail.blocks} group=${detail.group_label.toLowerCase()} catalog=${metaState.catalog} pool=${{ n: p.pool_n, minutes: dScope.pool_minutes, league: dScope.league_name }} onTrend=${(k) => setQuery({ tab: "trend", tm: k })} />` : null}
       ${/* how he was classified is reference, not a finding: it closes the page */""}

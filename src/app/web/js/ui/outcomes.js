@@ -6,7 +6,7 @@ import {
 } from "../lib/outcomes.js";
 import { Card } from "./common.js";
 
-const EST = html`<span class="oc-est" title="Estimated from the order of events">(estimate)</span>`;
+const EST = html`<span class="oc-est" title="Estimated from the order of events">(est.)</span>`;
 
 function baselineFor(baseline, groupLabel, view = "shot") {
   const v = baseline?.[view];
@@ -34,8 +34,8 @@ function barCell(item) {
   if (!n) return html`<span class="oc-bar"></span>`;
   const share = shot / n;
   const lostShare = lost != null && n ? Math.min(1 - share, lost / n) : 0;
-  return html`<span class="oc-bar" title="Bar length = volume; solid = came to a shot${lost != null ? "; dark = lost within 3 actions" : ""}">
-    <span class="oc-track" role="img" aria-label=${`${item.label}: ${shot} of ${n} came to a shot`}>
+  return html`<span class="oc-bar" title="Bar length = volume; solid = team shot${lost != null ? "; dark = team loss ≤3" : ""}">
+    <span class="oc-track" role="img" aria-label=${`${item.label}: ${shot} of ${n} team shots`}>
       <span class="ob-fill" style=${{ width: `${Math.max(3, (n / item.max) * 100)}%` }}>
         <span class="ob-solid" style=${{ width: `${share * 100}%` }}></span>
         ${lost != null ? html`<span class="ob-lost" style=${{ width: `${lostShare * 100}%` }}></span>` : null}
@@ -56,7 +56,7 @@ function baselineCell(base) {
 }
 
 /**
- * What his actions led to: one compact sheet of every kind of action against how often it happened, what came next
+ * What his actions led to: one compact sheet of every kind of action against how often it happened, what the move led to
  * and how that compares with qualified role and league peers. `o` is `detail.outcomes`; `events` gives event minutes.
  */
 export function OutcomeCard({ o, events, groupLabel, title = "What his actions led to", sub, action, showAction = true, onOpen, id }) {
@@ -110,7 +110,7 @@ export function OutcomeCard({ o, events, groupLabel, title = "What his actions l
       other: combined.other ?? (combined.n ?? 0) - (combined.shot ?? 0) - (combined.lost ?? 0),
     };
     return html`<tr data-key="progact_shot_pct" class="oc-row oc-combined">
-      <td class="oc-action" title="Progressive passes and carries combined">Passes + carries ${EST}</td>
+      <td class="oc-action" title="Progressive passes and carries combined">Prog. passes + carries ${EST}</td>
       <td class="oc-bar-cell"></td>
       <td class="oc-total num">${int(c.n)}</td>
       <td class="oc-shot num">${countShare(c.shot, c.n).text}</td>
@@ -148,8 +148,8 @@ export function OutcomeCard({ o, events, groupLabel, title = "What his actions l
   return html`<${Card} title=${title} sub=${sub} id=${id}>
     <div class="outcome-card">
       ${rows.length ? html`<div class="ob-legend xsmall muted">
-        <span class="ob-key solid"></span>Shot
-        <span class="ob-key lost"></span>Lost ≤3
+        <span class="ob-key solid"></span>Team shot
+        <span class="ob-key lost"></span>Team loss ≤3
         <span class="ob-key hatch"></span>Neither / no shot
         <span class="oc-bar-key">bar = volume</span>
       </div>` : null}
@@ -157,13 +157,13 @@ export function OutcomeCard({ o, events, groupLabel, title = "What his actions l
         <table class="oc-table">
           <thead><tr>
             <th>Action</th>
-            <th title="Bar length = number of actions; solid = came to a shot; dark = lost within 3 actions">Volume</th>
+            <th title="Bar length = number of actions; solid = team shot; dark = team loss ≤3">Volume</th>
             <th class="num">Total</th>
-            <th class="num" title="Came to a shot: the move ended in a shot, or won a corner, free kick or penalty that did">Shot</th>
-            <th class="num" title="His side lost the ball within three more actions; team loss, not necessarily his error">Lost ≤3</th>
-            <th class="num" title="Neither came to a shot nor was lost within 3 actions">Neither</th>
-            <th class="num" title="Did not come to a shot (shot-only remainder for crosses and final-third entries)">No shot</th>
-            <th class="num" title="Adjusted role percentile (shrinkage and shared ties; not a raw share rank)">Adj role pct</th>
+            <th class="num" title="Team shot: the same move came to a shot, or the corner, free kick or penalty restart it won did">Team shot</th>
+            <th class="num" title="Team loss ≤3: his side lost the ball within three more actions; a team loss, not necessarily his error">Team loss ≤3</th>
+            <th class="num" title="Neither a team shot nor a team loss within 3 actions">Neither</th>
+            <th class="num" title="No team shot (remainder for crosses and final-third entries)">No shot</th>
+            <th class="num" title="Adjusted role percentile (small-sample adjustment, shared ties; not a raw share rank)">Adj role pct</th>
             <th title="Role median and named league best; hover a row for qualification and volumes">Role med · League best</th>
           </tr></thead>
           <tbody>
@@ -173,7 +173,6 @@ export function OutcomeCard({ o, events, groupLabel, title = "What his actions l
           </tbody>
         </table>
       </div>
-      <p class="oc-note xsmall muted">Shot = next-move outcome, not a completion · Lost ≤3 = team loss, not individual error · carries ${rows.some((r) => r.estimate) ? "and final-third entries " : ""}estimated from event order</p>
       ${moves || o.lost != null || o.broken != null ? html`<div class="oc-moves-foot">
         <div class="oc-move-stat" title="Moves that ended with him losing the ball, per 90 minutes of event data">
           <span class="oc-move-name">Moves lost</span><b class="num">${int(o.lost ?? 0)}</b><span class="muted xsmall">${per90(o.lost ?? 0)} /90 event min</span>${pctSpan(lostPctile, true)}
@@ -212,5 +211,6 @@ export function ReferenceStrip({ his, p25, median, p75, best, name, unit, lowerI
       ${pos.best != null ? html`<span class="ref-best" style=${{ left: `${pos.best}%` }}></span>` : null}
       ${pos.his != null ? html`<span class="ref-him" style=${{ left: `${pos.his}%` }}></span>` : null}
     </div>
+    <div class="ref-scale xsmall muted" aria-hidden="true"><span>0%</span><span>${Math.round(axisMax * 100)}%</span></div>
   </div>`;
 }

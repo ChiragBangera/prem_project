@@ -152,15 +152,16 @@ test("shortSeason and spanTotalLabel keep multi-season totals unambiguous", () =
 test("adjusted percentile wording never claims a raw share beat a percentage of peers", () => {
   assert.equal(
     O.adjustedPctTitle(16.2),
-    "Adjusted role percentile: 16th (shrinkage and shared ties; not a raw share rank)",
+    "Adjusted role percentile: 16th (small-sample adjustment, shared ties; not a raw share rank)",
   );
   assert.equal(
     O.adjustedPctTitle(44, { lowerIsBetter: true }),
-    "Adjusted role percentile: 44th (shrinkage and shared ties; not a raw share rank; lower is better)",
+    "Adjusted role percentile: 44th (small-sample adjustment, shared ties; not a raw share rank; lower is better)",
   );
   for (const pct of [5.8, 16.2, 99]) {
     const title = O.adjustedPctTitle(pct);
-    assert.ok(title.includes("shrinkage") && title.includes("ties"));
+    assert.ok(title.includes("small-sample") && title.includes("ties"));
+    assert.ok(!/shrinkage/i.test(title), title);
     assert.ok(!/higher than|lower than|beating|% of (role )?peers/i.test(title), title);
     assert.ok(!/higher than|lower than|beating|\d+% of/i.test(title), title);
   }
@@ -175,7 +176,7 @@ test("adjustedPercentile separates adjusted, unavailable, pool and unranked stat
   assert.equal(adjusted.state, "adjusted");
   assert.equal(adjusted.text, "6th pct");
   assert.equal(adjusted.short, "6th");
-  assert.equal(adjusted.title, "Adjusted role percentile: 6th (shrinkage and shared ties; not a raw share rank)");
+  assert.equal(adjusted.title, "Adjusted role percentile: 6th (small-sample adjustment, shared ties; not a raw share rank)");
   assert.ok(!/higher than|of peers|% of/i.test(adjusted.title));
 
   const lost = O.adjustedPercentile({ his: { n: 10, qualified: true, pct: 44 } }, { unit: "moves", min_attempts: 5 }, { lowerIsBetter: true });
@@ -241,17 +242,37 @@ test("coverageSummary shows scope gaps without implying full coverage or double 
   const matches = [
     ...Array.from({ length: 36 }, () => ({ season: 2025, events: true })),
     ...Array.from({ length: 29 }, () => ({ season: 2026, events: true })),
+    { season: 2023, events: true }, // out-of-scope event season must not be counted
   ];
   const gap = O.coverageSummary({
     coverage: { appearances: 65, roster_events: 65, no_events: 0, event_only: 0, events: 65 },
-    matches, seasons: [2024, 2025, 2026], profileGames: 101, profileSeasons: [2024, 2025, 2026],
+    matches, seasons: [2024, 2025, 2026], league: "EPL", profileLeague: "EPL",
+    profileGames: 101, profileSeasons: [2024, 2025, 2026],
   });
   assert.deepEqual(gap, {
     eventRows: 65, listed: 65, listedWithEvents: 65, listedNoEvents: 0, eventOnly: 0,
     eventSeasons: [2025, 2026], scopeSeasons: [2024, 2025, 2026], missingSeasons: [2024],
-    seasonCount: 3, representedCount: 2, profileTotal: 101, profileSameScope: true,
-    profileComparable: true, profileNotListed: 36, listedExceedsProfile: false,
+    seasonCount: 3, representedCount: 2, profileTotal: 101, profileSameLeague: true, profileSameSeasons: true,
+    profileSameScope: true, profileComparable: true, profileNotListed: 36, listedExceedsProfile: false,
   });
+  assert.equal(O.coverageLine(gap), "Event data: 65 of 101 games · 2 of 3 seasons · Missing: 2024/25");
+  assert.equal(O.coverageHasDetails(gap), true);
+  const gapDetails = O.coverageDetails(gap);
+  assert.ok(gapDetails.some((d) => d.label === "Profile total" && d.text.includes("101 games") && d.text.includes("36 not listed")), JSON.stringify(gapDetails));
+  assert.ok(gapDetails.some((d) => d.label === "Event rows" && d.text.includes("65")));
+
+  const simpleMatches = Array.from({ length: 29 }, () => ({ season: 2026, events: true }));
+  const simple = O.coverageSummary({
+    coverage: { appearances: 29, roster_events: 29, no_events: 0, event_only: 0, events: 29 },
+    matches: simpleMatches, seasons: [2026], league: "EPL", profileLeague: "EPL",
+    profileGames: 29, profileSeasons: [2026],
+  });
+  assert.equal(O.coverageLine(simple), "Event data: 29 of 29 games");
+  assert.equal(O.coverageHasDetails(simple), false);
+  assert.deepEqual(O.coverageDetails(simple), [
+    { label: "Event rows", text: "29: 29 listed with events" },
+    { label: "Profile total", text: "29 games · 0 not listed" },
+  ]);
 
   const listedWithEventRows = [...Array.from({ length: 36 }, () => ({ season: 2025, events: true })),
     ...Array.from({ length: 27 }, () => ({ season: 2026, events: true })),
@@ -259,7 +280,8 @@ test("coverageSummary shows scope gaps without implying full coverage or double 
   const withEventOnly = O.coverageSummary({
     coverage: { appearances: 65, roster_events: 63, no_events: 2, event_only: 2, events: 65 },
     matches: [...listedWithEventRows, { season: 2025, events: true }, { season: 2026, events: true }, { season: 2025, events: false }],
-    seasons: [2024, 2025, 2026], profileGames: 101, profileSeasons: [2024, 2025, 2026],
+    seasons: [2024, 2025, 2026], league: "EPL", profileLeague: "EPL",
+    profileGames: 101, profileSeasons: [2024, 2025, 2026],
   });
   assert.equal(withEventOnly.eventRows, 65);
   assert.equal(withEventOnly.listedWithEvents + withEventOnly.eventOnly, withEventOnly.eventRows);
@@ -268,23 +290,45 @@ test("coverageSummary shows scope gaps without implying full coverage or double 
   assert.equal(withEventOnly.profileNotListed, 36);
   assert.equal(withEventOnly.representedCount, 2);
   assert.deepEqual(withEventOnly.missingSeasons, [2024]);
+  assert.equal(O.coverageLine(withEventOnly), "Event data: 63 of 101 games · 2 event-only rows · 2 listed without event data · 2 of 3 seasons · Missing: 2024/25");
+  const eventOnlyDetails = O.coverageDetails(withEventOnly);
+  assert.ok(eventOnlyDetails.some((d) => d.label === "Event-only" && d.text.includes("not counted as profile games") && d.text.includes("unlinked included")), JSON.stringify(eventOnlyDetails));
 
-  const otherScope = O.coverageSummary({
+  const otherSeasons = O.coverageSummary({
     coverage: { appearances: 65, roster_events: 65, no_events: 0, event_only: 0, events: 65 },
-    matches, seasons: [2024, 2025, 2026], profileGames: 101, profileSeasons: [2025, 2026],
+    matches, seasons: [2024, 2025, 2026], league: "EPL", profileLeague: "EPL",
+    profileGames: 101, profileSeasons: [2025, 2026],
   });
-  assert.equal(otherScope.profileSameScope, false);
-  assert.equal(otherScope.profileComparable, false);
-  assert.equal(otherScope.profileNotListed, null);
-  assert.equal(otherScope.profileTotal, 101);
+  assert.equal(otherSeasons.profileSameSeasons, false);
+  assert.equal(otherSeasons.profileSameScope, false);
+  assert.equal(otherSeasons.profileComparable, false);
+  assert.equal(otherSeasons.profileNotListed, null);
+  assert.equal(otherSeasons.profileTotal, 101);
+  assert.ok(O.coverageLine(otherSeasons).includes("Profile scope differs"));
+
+  const otherLeague = O.coverageSummary({
+    coverage: { appearances: 65, roster_events: 65, no_events: 0, event_only: 0, events: 65 },
+    matches, seasons: [2024, 2025, 2026], league: "EPL", profileLeague: "La_liga",
+    profileGames: 101, profileSeasons: [2024, 2025, 2026],
+  });
+  assert.equal(otherLeague.profileSameLeague, false);
+  assert.equal(otherLeague.profileSameSeasons, true);
+  assert.equal(otherLeague.profileSameScope, false);
+  assert.equal(otherLeague.profileComparable, false);
+  assert.equal(otherLeague.profileTotal, 101);
+  assert.ok(O.coverageLine(otherLeague).includes("Profile scope differs"));
+  assert.ok(O.coverageDetails(otherLeague).some((d) => d.label === "Profile total" && d.text.includes("scope differs; not compared")));
 
   const inverted = O.coverageSummary({
     coverage: { appearances: 65, roster_events: 65, no_events: 0, event_only: 0, events: 65 },
-    matches, seasons: [2024, 2025, 2026], profileGames: 60, profileSeasons: [2024, 2025, 2026],
+    matches, seasons: [2024, 2025, 2026], league: "EPL", profileLeague: "EPL",
+    profileGames: 60, profileSeasons: [2024, 2025, 2026],
   });
   assert.equal(inverted.profileComparable, true);
   assert.equal(inverted.profileNotListed, 0);
   assert.equal(inverted.listedExceedsProfile, true);
+  assert.equal(O.coverageLine(inverted), "Event data: 65 event rows · Profile total below listed rows · 2 of 3 seasons · Missing: 2024/25");
+  assert.ok(O.coverageDetails(inverted).some((d) => d.label === "Profile total" && d.text.includes("below listed appearances")));
 
   const noProfile = O.coverageSummary({ coverage: { appearances: 3, roster_events: 2, no_events: 1, event_only: 0 }, matches: [], seasons: [2026] });
   assert.equal(noProfile.eventRows, 2);
@@ -293,6 +337,26 @@ test("coverageSummary shows scope gaps without implying full coverage or double 
   assert.equal(noProfile.profileNotListed, null);
   assert.equal(noProfile.representedCount, 0);
   assert.deepEqual(noProfile.missingSeasons, [2026]);
+  assert.equal(O.coverageLine(noProfile), "Event data: 2 event rows · 1 listed without event data · 0 of 1 seasons · Missing: 2026/27");
+});
+
+test("poolQualification never turns a suppressed pool into zero qualifiers", () => {
+  const baseline = { unit: "progressive passes", min_attempts: 15 };
+  assert.deepEqual(O.poolQualification({ role: { n: 40 }, league: { n: 286 } }, baseline, "midfielder"), {
+    text: "40 / 286 · min 15",
+    title: "Qualified: 40 midfielder · 286 league · min. 15 progressive passes",
+  });
+  const none = O.poolQualification({ role: null, league: null }, baseline, "midfielder");
+  assert.equal(none.text, "– / – · min 15");
+  assert.equal(none.title, "Qualified: insufficient role qualifiers · insufficient league qualifiers · min. 15 progressive passes");
+  assert.ok(!/\b0\b/.test(none.title), none.title);
+  const one = O.poolQualification({ role: null, league: { n: 286 } }, baseline, "midfielder");
+  assert.equal(one.text, "– / 286 · min 15");
+  assert.equal(one.title, "Qualified: insufficient role qualifiers · 286 league · min. 15 progressive passes");
+  const noView = O.poolQualification(null, baseline, "midfielder");
+  assert.equal(noView.text, "– / – · min 15");
+  assert.equal(O.poolQualification({ role: { n: 3 }, league: null }, { min_attempts: 8 }, "attacker").title,
+    "Qualified: 3 attacker · insufficient league qualifiers · min. 8");
 });
 
 test("pctText and sharePct format valid fractions and guard non-numbers", () => {

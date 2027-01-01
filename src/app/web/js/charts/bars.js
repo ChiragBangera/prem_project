@@ -105,7 +105,7 @@ export function OutcomeBars({ rows, minN = 5, peers = "", solid = "came to a sho
       const share = r.n > 0 ? r.shot / r.n : null;
       const num = html`<span class="ob-num num"><b>${r.shot}</b> of ${r.n}${share != null ? html` <span class="muted">· ${Math.round(share * 100)}%</span>` : null}${r.lost != null && r.n > 0 ? html`<span class="ob-lostnum muted xsmall" title="After this many, his side lost the ball within three actions"> · ${r.lost} lost soon</span>` : null}</span>`;
       const pct = r.pct != null
-        ? html`<span class="ob-pct xsmall" title=${`Adjusted role percentile: ${ordinal(Math.round(r.pct))} among ${peers || "role peers"} (shrinkage and shared ties; not a raw share rank)`}>${ordinal(Math.round(r.pct))} pct</span>`
+        ? html`<span class="ob-pct xsmall" title=${`Adjusted role percentile: ${ordinal(Math.round(r.pct))} among ${peers || "role peers"} (small-sample adjustment, shared ties; not a raw share rank)`}>${ordinal(Math.round(r.pct))} pct</span>`
         : html`<span class="ob-pct"></span>`;
       return html`<div key=${r.key || r.label} class=${"ob-row" + (r.n < minN ? " faint" : "")} title=${r.n < minN ? "Too few to read a share from" : undefined} style=${r.color ? { "--ob": r.color } : null}>
         <span class="ob-label">${r.label}${r.note ? html`<span class="muted xsmall"> ${r.note}</span>` : null}</span>
