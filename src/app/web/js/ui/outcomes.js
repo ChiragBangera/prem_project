@@ -35,7 +35,7 @@ function barCell(item) {
   const share = shot / n;
   const lostShare = lost != null && n ? Math.min(1 - share, lost / n) : 0;
   return html`<span class="oc-bar" title="Bar length = volume; solid = team shot${lost != null ? "; dark = team loss ≤3" : ""}">
-    <span class="oc-track" role="img" aria-label=${`${item.label}: ${shot} of ${n} team shots`}>
+    <span class="oc-track" role="img" aria-label=${`${item.label}: ${shot} of ${n} led to a team shot`}>
       <span class="ob-fill" style=${{ width: `${Math.max(3, (n / item.max) * 100)}%` }}>
         <span class="ob-solid" style=${{ width: `${share * 100}%` }}></span>
         ${lost != null ? html`<span class="ob-lost" style=${{ width: `${lostShare * 100}%` }}></span>` : null}

@@ -216,10 +216,12 @@ export function coverageLine(cov) {
 /** Extra coverage counts, shown only on demand when there is something beyond the compact line. */
 export function coverageDetails(cov) {
   const rows = [];
-  const listedBits = [`${int(cov.listedWithEvents)} listed with events`];
-  if (cov.listedNoEvents > 0) listedBits.push(`${int(cov.listedNoEvents)} listed without event data`);
-  if (cov.eventOnly > 0) listedBits.push(`${int(cov.eventOnly)} event-only`);
-  rows.push({ label: "Event rows", text: `${int(cov.eventRows)}: ${listedBits.join(" · ")}` });
+  const eventBits = [`${int(cov.listedWithEvents)} listed with events`];
+  if (cov.eventOnly > 0) eventBits.push(`${int(cov.eventOnly)} event-only`);
+  rows.push({ label: "Event rows", text: `${int(cov.eventRows)}: ${eventBits.join(" · ")}` });
+  if (cov.listedNoEvents > 0) {
+    rows.push({ label: "Listed appearances", text: `${int(cov.listed)}: ${int(cov.listedWithEvents)} with events · ${int(cov.listedNoEvents)} without event data` });
+  }
   if (cov.eventOnly > 0) rows.push({ label: "Event-only", text: "not counted as profile games; unlinked included" });
   if (cov.profileTotal != null) {
     if (!cov.profileSameScope) rows.push({ label: "Profile total", text: `${int(cov.profileTotal)} games · scope differs; not compared` });

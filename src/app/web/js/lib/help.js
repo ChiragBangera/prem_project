@@ -223,29 +223,19 @@ export const HELP = {
 
   // Player: actions led to
   "What his actions led to": {
-    what: "Action outcomes: Team shot = the same move came to a shot, or the corner, free kick or penalty restart it won did — not a pass completion, since progressive passes are completed by definition and the next player can still waste the move. Team loss ≤3 = his side lost the ball within three more actions (a team loss, not necessarily his error). Neither = neither happened; No shot = the remainder for crosses and final-third entries. Carries, final-third entries and the combined row are estimated from the order of events; rows under 5 actions hide shares. Adj role pct is the adjusted role percentile (small-sample adjustment, shared ties), shown only when qualified.",
-    good: "Bar length is volume: solid Team shot, dark Team loss ≤3, hatched Neither / No shot. Inline baselines give the role median and the league's best with his name; hover for role best, leader team and volume, and minimum attempts.",
-    bad: "Team shot is about the same move or the restart it won, not a pass completion; Team loss ≤3 describes his side, not necessarily his error. Small samples are not ranked.",
+    what: "Team shot: the same move came to a shot, or the corner, free kick or penalty restart it won did — not a pass completion. Team loss ≤3: his side lost the ball within three more actions (not necessarily his error). Neither: neither happened. No shot: no team shot for crosses and final-third entries. Carries, final-third entries and the combined Prog. passes + carries row are estimated from event order; rows under 5 actions fade their bar and hide shares. Adj role pct is the adjusted role percentile (small-sample adjustment, shared ties). Bars show volume: solid Team shot, dark Team loss ≤3, hatched Neither / No shot. Inline baselines give the role median and named league best; hover for role best, volume and minimum attempts.",
   },
   "Contribution summary": {
-    what: "The four impact stats for the selected span: shots from moves he was part of, Understat xG on those shots with its known count, his share of his side's whole-match shots (including minutes he was off the pitch), and moves lost / opponents' moves ended per 90 event minutes. The coverage line compares event data with his profile games and selected seasons; event-only rows are counted separately and are not counted as profile games. Event rows, listed appearances, event-only rows, missing listed rows, missing seasons or a differing profile scope are shown as exceptions or under Coverage details.",
-    good: "All four stats on event data, with shot and xG coverage matching the matches listed below.",
-    bad: "Profile games without a listed row are not assumed to have identified rows; missing shot data is shown as unavailable, never zero, and no shots is kept distinct from missing Understat xG.",
+    what: "The four impact stats for the selected span: shots from his moves, their Understat xG with known count, his share of his side's whole-match shots including minutes he was off the pitch, and moves lost / opponents' moves ended per 90. The coverage line compares event data with his profile games and seasons; event-only rows are counted separately, never as profile games. Open Coverage details for exception counts.",
   },
   "Compared with the league": {
-    what: "One row per action kind against qualified role and league peers: his count and raw %, role and league median and best (name and volume), adjusted role percentile where available, qualified pool sizes with the minimum attempts, and the league distribution strip (middle half, median, league best, him) with its scale maximum. Lost within 3 actions is lower-is-better.",
-    good: "His marker near the league best and a high adjusted percentile.",
-    bad: "Adj pct is the adjusted role percentile (small-sample adjustment, shared ties), never a raw share beating a percentage of peers; raw league ranks are in League leaders. Small pools or too few attempts are labelled not ranked.",
+    what: "Qualified role and league peers per action kind: his count and raw %, role and league median and best (name and volume), adjusted role percentile where available, qualified pool sizes and minimum attempts, and the league distribution strip (middle half, median, league best, him) with each row's scale maximum. Lost within 3 actions is lower is better. Adj pct uses small-sample adjustment and shared ties, not raw-share rank; raw ranks are in League leaders.",
   },
   "His impact on each match": {
-    what: "Per match: moves he was part of, moves that came to a team shot, unique shots those moves came to (counted once), Understat shot xG with known counts, and his side's whole-match shot and known-xG shares (including minutes he was off the pitch). Lost and Ended are moves he lost and opponents' moves he ended; the headline stats and per-90 rates are in the top summary.",
-    good: "Understat xG is shown only where stored; known N/M in the match rows (known for N of M in the top summary) says how many shots carry it.",
-    bad: "No shots from his moves and no xG yet are different states: a zero-shot match shows – with no shots, while missing xG says no xG yet. Missing shot data shows –, never zero.",
+    what: "Per match: moves he was part of, moves to a team shot, unique shots those moves came to (counted once), Understat shot xG with known counts, and his side's whole-match shot and known-xG shares including minutes he was off the pitch. Lost and Ended are moves he lost and opponents' moves he ended. A zero-shot match shows – with no shots; missing Understat xG says no xG yet; missing shot data shows –, never zero.",
   },
   "League leaders": {
-    what: "The top 10 qualified players for the picked kind and view by raw share, with his own place when he is outside the top ten. Qualification needs the event-minute pool and minimum attempts; raw ranks share ties by competition rank. These are raw league ranks; the adjusted role percentile in the comparison card uses small-sample adjustment and shared ties and is a different measure.",
-    good: "His row is highlighted when he is in the top ten.",
-    bad: "Volume is the raw count in the picked kind, with its unit shown in the column tooltip.",
+    what: "Top 10 qualified players for the picked kind and view by raw league share, with his row highlighted or His place when outside the top ten. Volume is the count of attempts (unit in the column tooltip). Raw league ranks share ties by competition rank; the adjusted role percentile in the comparison card uses small-sample adjustment and shared ties and is a different measure.",
   },
 
   // Compare

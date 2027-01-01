@@ -13,9 +13,7 @@ import {
 } from "../lib/outcomes.js";
 
 const MATCH_HELP = {
-  what: "One row per match for the picked kind, with the sticky fixture (short year on multi-season rows), result and minutes, total, team shot, share, team loss ≤3 where counted, and neither or no shot. Matches without event data say so and are excluded from the total, never zero. The totals footer names the season span and reconciles with the shared breakdown above.",
-  good: "Click Date or Opponent in the sticky fixture header — or any heading — to sort; the focused heading is a real button with aria-sort.",
-  bad: "Event-only rows have no listed lineup appearance and may have no match report link; they use event minutes for per-90 rates. Shares from under 5 actions carry a title instead of a readable share.",
+  what: "Per match for the picked kind: fixture (date and opponent; short season year on multi-season rows), result, minutes, total, team shot, share, team loss ≤3 where counted, and neither or no shot. Matches without event data are excluded from totals, never zero. Shares under 5 actions are shown in italic with a tooltip explaining they are too few to read. Date and Opponent headings sort the rows; the totals footer covers the selected span.",
 };
 
 const RESULT = { w: "W", d: "D", l: "L" };

@@ -293,6 +293,26 @@ test("coverageSummary shows scope gaps without implying full coverage or double 
   assert.equal(O.coverageLine(withEventOnly), "Event data: 63 of 101 games · 2 event-only rows · 2 listed without event data · 2 of 3 seasons · Missing: 2024/25");
   const eventOnlyDetails = O.coverageDetails(withEventOnly);
   assert.ok(eventOnlyDetails.some((d) => d.label === "Event-only" && d.text.includes("not counted as profile games") && d.text.includes("unlinked included")), JSON.stringify(eventOnlyDetails));
+  assert.equal(eventOnlyDetails.find((d) => d.label === "Event rows")?.text, "65: 63 listed with events · 2 event-only");
+  assert.ok(!eventOnlyDetails.find((d) => d.label === "Event rows")?.text.includes("without event data"));
+  assert.equal(eventOnlyDetails.find((d) => d.label === "Listed appearances")?.text, "65: 63 with events · 2 without event data");
+
+  const listedNoEvents = O.coverageSummary({
+    coverage: { appearances: 10, roster_events: 8, no_events: 2, event_only: 0, events: 8 },
+    matches: Array.from({ length: 8 }, () => ({ season: 2026, events: true })), seasons: [2026], league: "EPL", profileLeague: "EPL",
+    profileGames: 10, profileSeasons: [2026],
+  });
+  assert.equal(O.coverageLine(listedNoEvents), "Event data: 8 of 10 games · 2 listed without event data");
+  const listedDetails = O.coverageDetails(listedNoEvents);
+  assert.equal(listedDetails.find((d) => d.label === "Event rows")?.text, "8: 8 listed with events");
+  assert.equal(listedDetails.find((d) => d.label === "Listed appearances")?.text, "10: 8 with events · 2 without event data");
+  assert.equal(listedDetails.find((d) => d.label === "Profile total")?.text, "10 games · 0 not listed");
+  // Reported components reconcile: event rows = listed with events + event-only; listed = with + without events.
+  const eventRow = withEventOnly.eventRows;
+  const evMatch = /^(\d+): (\d+) listed with events · (\d+) event-only$/.exec(eventOnlyDetails.find((d) => d.label === "Event rows").text);
+  assert.ok(evMatch && Number(evMatch[2]) + Number(evMatch[3]) === Number(evMatch[1]) && Number(evMatch[1]) === eventRow);
+  const listedMatch = /^(\d+): (\d+) with events · (\d+) without event data$/.exec(eventOnlyDetails.find((d) => d.label === "Listed appearances").text);
+  assert.ok(listedMatch && Number(listedMatch[2]) + Number(listedMatch[3]) === Number(listedMatch[1]) && Number(listedMatch[1]) === withEventOnly.listed);
 
   const otherSeasons = O.coverageSummary({
     coverage: { appearances: 65, roster_events: 65, no_events: 0, event_only: 0, events: 65 },

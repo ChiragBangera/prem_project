@@ -574,6 +574,9 @@ await check("profile actions card explains what followed each action", async () 
       "the small legend should name team shot, team loss, remainder and volume: " + legendText);
     const actionRows = card.locator(".oc-row:not(.oc-combined):not(.oc-moves)");
     expect((await actionRows.count()) >= 4, "each action kind should be a compact row");
+    const trackLabels = await card.locator(".oc-track").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") || ""));
+    expect(trackLabels.length === (await actionRows.count()) && trackLabels.every((t) => /^.+: \d+ of \d+ led to a team shot$/.test(t) && !/team shots$/i.test(t)),
+      "each bar should describe actions that led to a team shot, not a denominator of team shots: " + trackLabels.join(" | "));
     expect((await card.locator(".oc-bar .ob-fill").count()) === (await actionRows.count()), "every action row should keep its volume bar");
     expect((await card.locator(".oc-row:not(.oc-combined):not(.oc-moves) .oc-base").count()) === (await actionRows.count()), "every action row should carry its inline role and league baseline");
     const firstBaseline = await card.locator(".oc-base").first().innerText();
@@ -635,7 +638,7 @@ await check("profile actions card explains what followed each action", async () 
     await hoverSteadily(info);
     await page.waitForFunction(() => /completion/i.test(document.querySelector(".tooltip.on")?.innerText || ""), null, { timeout: 5000 });
     const tip = await page.locator(".tooltip.on").innerText();
-    expect(/completion/i.test(tip) && /not necessarily his error/i.test(tip) && /estimated/i.test(tip) && /same move/i.test(tip),
+    expect(/completion/i.test(tip) && /not necessarily his error/i.test(tip) && /estimated/i.test(tip) && /same move/i.test(tip) && /rows under 5 actions/i.test(tip) && /hide shares/i.test(tip),
       "the help should preserve the outcome definitions and caveats: " + tip.slice(0, 300));
     await page.mouse.move(0, 0);
     const more = page.locator(".outcome-more");
@@ -760,6 +763,13 @@ await check("actions led to tab reconciles and compares with the league", async 
   const impactTip = await page.locator(".tooltip.on").innerText();
   expect(/whole-match|whole match/i.test(impactTip) && /unique shots/i.test(impactTip) && /off the pitch/i.test(impactTip) && !/mv_lost|mv_broken/i.test(impactTip),
     "impact definitions (whole-match shares, unique shots) belong in accessible help without internal keys: " + impactTip.slice(0, 300));
+  await page.mouse.move(0, 0);
+  const matchInfo = matchCard.locator(".card-title .info").first();
+  await hoverSteadily(matchInfo);
+  await page.waitForFunction(() => /italic/i.test(document.querySelector(".tooltip.on")?.innerText || ""), null, { timeout: 5000 });
+  const matchTip = await page.locator(".tooltip.on").innerText();
+  expect(/italic/i.test(matchTip) && /too few/i.test(matchTip) && !/aria-sort|reconciles|instead of a readable share|not assumed/i.test(matchTip),
+    "match table help should describe italic small-sample shares without developer phrasing: " + matchTip.slice(0, 300));
   await page.mouse.move(0, 0);
   expect((await impactCard.locator("table.data tbody tr").count()) > 3, "the impact table should list his matches");
 
@@ -906,6 +916,34 @@ await check("actions led to shows coverage gaps against profile games and event-
     expect((await more.count()) === 1, "a mismatched scope should have coverage details");
     await more.locator("summary").click();
     expect(/scope differs; not compared/.test(await more.innerText()), "details should say the profile scope differs and is not compared: " + (await more.innerText()));
+    expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
+await check("actions led to coverage details separate listed appearances without events", async () => {
+  const id = 100844;
+  await fresh();
+  await page.route("**/api/player/*/outcomes*", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    if (body.available) {
+      body.coverage = { ...body.coverage, appearances: 65, roster_events: 63, no_events: 2, event_only: 2, events: 65 };
+    }
+    await route.fulfill({ json: body });
+  });
+  try {
+    await go(`/player/${id}?league=EPL&season=2026&span=3&tab=outcomes`);
+    await page.waitForSelector(".contrib-card .cov-line", { timeout: 30000 });
+    const line = (await page.locator(".cov-line").innerText()).trim();
+    expect(/Event data: 63 of 101 games · 2 event-only rows · 2 listed without event data/.test(line), "the compact line should show both exceptions separately: " + line);
+    const more = page.locator(".cov-more");
+    await more.locator("summary").click();
+    const rows = await more.locator(".cov-detail-item").evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, " ").trim()));
+    const eventRow = rows.find((r) => r.startsWith("Event rows"));
+    const listedRow = rows.find((r) => r.startsWith("Listed appearances"));
+    expect(eventRow === "Event rows 65: 63 listed with events · 2 event-only", "event-row breakdown should reconcile with its total and exclude listed no-event appearances: " + eventRow);
+    expect(listedRow === "Listed appearances 65: 63 with events · 2 without event data", "listed appearances without events should be a separate reconciling row: " + listedRow);
     expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
