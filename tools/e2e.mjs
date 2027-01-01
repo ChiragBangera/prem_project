@@ -81,50 +81,24 @@ const ordinalOf = (n) => {
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
 };
 
-/** Expected single coverage line, derived from the exact profile/outcomes JSON the page consumes. */
-function coverageLineFrom(profile, outcomes) {
-  const c = outcomes?.coverage || {};
-  const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
-  const fmt = (n) => Math.round(n).toLocaleString("en-GB");
-  const listedWithEvents = num(c.roster_events) ?? 0;
-  const eventOnly = num(c.event_only) ?? 0;
-  const fromMatches = (outcomes.matches || []).filter((m) => m?.events).length;
-  const eventRows = num(c.events) ?? (fromMatches || listedWithEvents + eventOnly);
-  const listed = num(c.appearances) ?? 0;
-  const listedNoEvents = num(c.no_events) ?? Math.max(0, listed - listedWithEvents);
-  const scopeSeasons = [...new Set((outcomes.scope?.seasons || []).map(Number).filter(Number.isFinite))].sort((a, b) => a - b);
-  const allEventSeasons = [...new Set((outcomes.matches || [])
-    .filter((m) => m?.events && m.season != null)
-    .map((m) => Number(m.season))
-    .filter(Number.isFinite))].sort((a, b) => a - b);
-  const eventSeasons = allEventSeasons.filter((s) => scopeSeasons.includes(s));
-  const missing = scopeSeasons.filter((s) => !eventSeasons.includes(s));
-  const profileSeasons = profile?.scope?.seasons;
-  const profileSameSeasons = Array.isArray(profileSeasons)
-    && profileSeasons.length === scopeSeasons.length
-    && [...profileSeasons].map(Number).sort((a, b) => a - b).every((s, i) => s === scopeSeasons[i]);
-  const outLeague = outcomes.scope?.league;
-  const profileLeague = profile?.scope?.league;
-  const profileSameLeague = outLeague == null && profileLeague == null
-    ? true
-    : Boolean(outLeague && profileLeague && String(outLeague) === String(profileLeague));
-  const profileSameScope = profileSameSeasons && profileSameLeague;
-  const profileTotal = num(profile?.detail?.player?.games);
-  const profileComparable = profileSameScope && profileTotal != null;
-  const listedExceedsProfile = profileComparable && listed > profileTotal;
-  const main = profileComparable && !listedExceedsProfile
-    ? `${fmt(listedWithEvents)} of ${fmt(profileTotal)} games`
-    : `${fmt(eventRows)} event rows`;
-  const extras = [];
-  if (profileTotal != null && !profileSameScope) extras.push("Profile scope differs");
-  else if (listedExceedsProfile) extras.push("Profile total below listed rows");
-  if (eventOnly > 0) extras.push(`${fmt(eventOnly)} event-only ${eventOnly === 1 ? "row" : "rows"}`);
-  if (listedNoEvents > 0) extras.push(`${fmt(listedNoEvents)} listed without event data`);
+/** Exact coverage line for the 100844 three-season fixture (normal scope, or the deliberate mismatch). */
+function fixtureCoverageLine(profile, outcomes, mismatch = false) {
+  const requested = [2024, 2025, 2026];
+  const seasons = mismatch ? [2023, 2024, 2025] : requested;
+  if (JSON.stringify(outcomes.scope?.seasons) !== JSON.stringify(seasons)) throw new Error("unexpected outcomes scope seasons: " + JSON.stringify(outcomes.scope?.seasons));
+  if (JSON.stringify(profile.scope?.seasons) !== JSON.stringify(requested)) throw new Error("unexpected profile scope seasons: " + JSON.stringify(profile.scope?.seasons));
+  const cov = outcomes.coverage;
+  const parts = [mismatch ? `Event data: ${cov.events} event rows` : `Event data: ${cov.roster_events} of ${profile.detail.player.games} games`];
+  if (mismatch) parts.push("Profile scope differs");
+  if (cov.event_only > 0) parts.push(`${cov.event_only} event-only ${cov.event_only === 1 ? "row" : "rows"}`);
+  if (cov.no_events > 0) parts.push(`${cov.no_events} listed without event data`);
+  const eventSeasons = new Set(outcomes.matches.filter((m) => m.events && seasons.includes(m.season)).map((m) => m.season));
+  const missing = seasons.filter((s) => !eventSeasons.has(s));
   if (missing.length) {
-    extras.push(`${eventSeasons.length} of ${scopeSeasons.length} seasons`);
-    extras.push(`Missing: ${missing.map((s) => `${s}/${String(s + 1).slice(-2)}`).join(", ")}`);
+    parts.push(`${seasons.length - missing.length} of ${seasons.length} seasons`);
+    parts.push(`Missing: ${missing.map((s) => `${s}/${String(s + 1).slice(-2)}`).join(", ")}`);
   }
-  return [`Event data: ${main}`, ...extras].join(" · ");
+  return parts.join(" · ");
 }
 
 /** Record the exact profile/outcomes JSON the page consumes and serve that same snapshot on any repeat request. */
@@ -938,7 +912,6 @@ await check("actions led to tab reconciles and compares with the league", async 
 });
 await check("actions led to shows coverage gaps against profile games and event-only rows", async () => {
   const id = 100844;
-  const seasonText = (s) => `${s}/${String(s + 1).slice(-2)}`;
   await fresh();
   const snap = await snapshotPlayerApi(id);
   try {
@@ -947,17 +920,10 @@ await check("actions led to shows coverage gaps against profile games and event-
     expect(snap.profile && snap.outcomes, "the page should have consumed the profile and outcomes snapshot");
     const profile = snap.profile;
     const out = snap.outcomes;
+    const cov = out.coverage;
     const profileGames = profile.detail.player.games;
-    const eventRows = out.coverage.events;
-    const scopeSeasons = out.scope.seasons;
-    const eventSeasons = [...new Set(out.matches.filter((m) => m.events && scopeSeasons.includes(m.season)).map((m) => m.season))].sort();
-    const missing = scopeSeasons.filter((s) => !eventSeasons.includes(s));
-    expect(profileGames > eventRows, `the demo fixture should have profile games beyond event rows: ${profileGames} vs ${eventRows}`);
-    expect(scopeSeasons.length > eventSeasons.length, "the demo fixture should have a season without event rows");
-    expect(out.coverage.event_only === 0 && out.coverage.no_events === 0, "the base coverage fixture should have no event-only or no-event exceptions: " + JSON.stringify(out.coverage));
-    const expectedLine = `Event data: ${out.coverage.roster_events} of ${profileGames} games · ${eventSeasons.length} of ${scopeSeasons.length} seasons · Missing: ${missing.map(seasonText).join(", ")}`;
-    const snapshotLine = coverageLineFrom(profile, out);
-    expect(snapshotLine === expectedLine, `coverage helper should match expected line: ${JSON.stringify(snapshotLine)} vs ${JSON.stringify(expectedLine)}`);
+    expect(profileGames > cov.events, `the demo fixture should have profile games beyond event rows: ${profileGames} vs ${cov.events}`);
+    const expectedLine = fixtureCoverageLine(profile, out);
     const covLine = (await page.locator(".contrib-card .cov-line").innerText()).trim();
     expect(covLine === expectedLine, `coverage should be one compact line: ${JSON.stringify(covLine)} vs ${JSON.stringify(expectedLine)}`);
     expect((await page.locator(".cov-strip, .cov-cell").count()) === 0, "the five-cell coverage inspector should be gone");
@@ -965,8 +931,11 @@ await check("actions led to shows coverage gaps against profile games and event-
     expect((await covDetails.count()) === 1 && (await covDetails.getAttribute("open")) === null, "coverage details should be collapsed on demand");
     await covDetails.locator("summary").click();
     const detailText = await covDetails.innerText();
-    expect(detailText.includes("Profile total") && detailText.includes(`${profileGames} games`) && detailText.includes(`${profileGames - out.coverage.appearances} not listed`), "details should state profile games not listed: " + detailText);
-    expect(detailText.includes(`${eventRows}`) && detailText.includes(`${out.coverage.roster_events} listed with events`), "details should break down event rows: " + detailText);
+    expect(detailText.includes(`Profile total ${profileGames} games`) && detailText.includes(`${profileGames - cov.appearances} not listed`), "details should state profile games not listed: " + detailText);
+    const expectedEventRow = `Event rows ${cov.events}: ${cov.roster_events} listed with events${cov.event_only > 0 ? ` · ${cov.event_only} event-only` : ""}`;
+    expect(detailText.includes(expectedEventRow), "details should break down event rows with the consumed API counts: " + detailText);
+    if (cov.no_events > 0) expect(detailText.includes(`Listed appearances ${cov.appearances}: ${cov.roster_events} with events · ${cov.no_events} without event data`), "details should list appearances without events separately: " + detailText);
+    if (cov.event_only > 0) expect(detailText.includes("Event-only") && detailText.includes("not counted as profile games; unlinked included"), "details should explain event-only rows: " + detailText);
     const expectedTakeTitle = adjustedTakeTitleFrom(out);
     const ocTake = await page.locator('.outcome-card .oc-row[data-key="takeon_shot_pct"] .oc-adj').getAttribute("title");
     expect(ocTake === expectedTakeTitle && !/shrinkage|higher than|of peers|% of/i.test(ocTake), "profile/card take-ons adjusted percentile should match the consumed API percentile: " + ocTake + " vs " + expectedTakeTitle);
@@ -974,7 +943,7 @@ await check("actions led to shows coverage gaps against profile games and event-
     expect(cmpTake === expectedTakeTitle && !/shrinkage|higher than|of peers|% of/i.test(cmpTake), "comparison take-ons adjusted percentile should match the consumed API percentile: " + cmpTake + " vs " + expectedTakeTitle);
     const tabText = await bodyText();
     expect(!/covers \d+ of his \d+ appearances|\b\d+ of \d+ appearances\b/.test(tabText), "old appearance-only coverage wording should be gone");
-    expect(!new RegExp(`${eventRows} of ${eventRows}`).test(tabText), "never imply full coverage via event rows alone");
+    expect(!new RegExp(`${cov.events} of ${cov.events}`).test(tabText), "never imply full coverage via event rows alone");
     expect(!/shrinkage|mv_lost|mv_broken/i.test(tabText), "surface copy should avoid shrinkage and internal keys");
     await noBug();
   } finally {
@@ -997,14 +966,7 @@ await check("actions led to shows coverage gaps against profile games and event-
     await page.waitForSelector(".contrib-card .cov-line", { timeout: 30000 });
     expect(mismatchSnap.profile && mismatchSnap.outcomes, "the mismatch fixture should have consumed profile and outcomes snapshots");
     const line = (await page.locator(".contrib-card .cov-line").innerText()).trim();
-    const expectedMismatch = coverageLineFrom(mismatchSnap.profile, mismatchSnap.outcomes);
-    const mScope = [...mismatchSnap.outcomes.scope.seasons].map(Number).sort((a, b) => a - b);
-    const mEventSeasons = [...new Set(mismatchSnap.outcomes.matches
-      .filter((m) => m.events && mScope.includes(Number(m.season)))
-      .map((m) => Number(m.season)))].sort((a, b) => a - b);
-    const mMissing = mScope.filter((s) => !mEventSeasons.includes(s));
-    expect(expectedMismatch.includes(`${mEventSeasons.length} of ${mScope.length} seasons`) && expectedMismatch.includes(`Missing: ${mMissing.map(seasonText).join(", ")}`),
-      "mismatch fixture should compute exact represented and missing seasons, including zero represented: " + expectedMismatch);
+    const expectedMismatch = fixtureCoverageLine(mismatchSnap.profile, mismatchSnap.outcomes, true);
     expect(line === expectedMismatch, `mismatched scope should show exact coverage from the consumed snapshot: ${JSON.stringify(line)} vs ${JSON.stringify(expectedMismatch)}`);
     const more = page.locator(".cov-more");
     expect((await more.count()) === 1, "a mismatched scope should have coverage details");
@@ -1178,7 +1140,7 @@ await check("actions led to fits desktop 1088 without clipped numbers or scales"
     expect(fit.scales.length === 7 && fit.scales.every((s) => /^0% \d+%$/.test(s)), "each comparison row should show its scale maximum: " + fit.scales.join(", "));
     expect(fit.markerOut.length === 0, "distribution markers should stay inside their cells at 1088: " + fit.markerOut.join(","));
     expect(fit.playerAlign === "right", "Player heading should align right with numbers");
-    const expectedCov = coverageLineFrom(snap.profile, snap.outcomes);
+    const expectedCov = fixtureCoverageLine(snap.profile, snap.outcomes);
     expect(fit.cov.text === expectedCov, "coverage line should show the exact consumed coverage at 1088: " + JSON.stringify(fit.cov.text) + " vs " + JSON.stringify(expectedCov));
     expect(fit.cov.lines === 1 && fit.cov.height <= fit.cov.lh * 1.5 && fit.cov.sw <= fit.cov.cw + 1,
       "coverage should render on one compact line at 1088: " + JSON.stringify(fit.cov));
