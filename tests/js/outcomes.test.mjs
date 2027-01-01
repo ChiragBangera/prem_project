@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  countOf, normalizeItem, kindCounts, breakdownText, combinedText, pctText, sharePct, ratioPct, impactSharePct,
+  countOf, normalizeItem, kindCounts, pctText, sharePct, ratioPct, impactSharePct,
   xgText, xgKnownText, summaryForKind, niceAxisMax, stripPositions, viewOf,
-  baselineLine, baselineTitle, qualificationText, leaderVolume, baselineSentence,
+  baselineTitle, qualificationText, leaderVolume,
   hisText, entryShareText, qualifiedNote, posLabel, groupNoun, groupPlural,
 } from "../../src/app/web/js/lib/outcomes.js";
+import * as O from "../../src/app/web/js/lib/outcomes.js";
 
 const shotBaseline = {
   key: "progpass_shot_pct",
@@ -128,59 +129,170 @@ test("kindCounts computes single, combined, no-lost and missing-counter kinds", 
   });
 });
 
-test("breakdownText writes exact breakdown lines and respects the small-sample rule", () => {
-  assert.equal(
-    breakdownText({ n: 125, shot: 24, lost: 43, other: 58 }),
-    "125 total — 24 came to a shot (19%) · 43 lost within 3 actions (34%) · 58 neither (46%)",
-  );
-  assert.equal(
-    breakdownText({ n: 5, shot: 1, lost: null, other: 4 }),
-    "5 total — 1 came to a shot (20%) · 4 did not come to a shot (80%)",
-  );
-  assert.equal(
-    breakdownText({ n: 4, shot: 2, lost: null, other: 2 }),
-    "4 total — 2 came to a shot · 2 did not come to a shot",
-  );
-  assert.equal(
-    breakdownText({ n: 4, shot: 2, lost: 1, other: 1 }),
-    "4 total — 2 came to a shot · 1 lost within 3 actions · 1 neither",
-  );
-  assert.equal(breakdownText({ n: 0, shot: 0, lost: null }), "");
-  assert.equal(breakdownText({}), "");
-  assert.equal(
-    breakdownText({ n: 10, shot: 2, lost: null }),
-    "10 total — 2 came to a shot (20%) · 8 did not come to a shot (80%)",
-  );
-  assert.equal(
-    breakdownText({ n: 10, shot: 2, lost: null, shot_share: 0.25, other_share: 0.75 }),
-    "10 total — 2 came to a shot (20%) · 8 did not come to a shot (80%)",
-  );
-  assert.equal(
-    breakdownText({ n: 31, shot: 2, lost: null, shot_share: 0.065, other_share: 0.935 }),
-    "31 total — 2 came to a shot (6%) · 29 did not come to a shot (94%)",
-  );
-  assert.equal(
-    breakdownText({ n: 31, shot: 2, lost: 3, other: 26, shot_share: 0.065, lost_share: 0.097, other_share: 0.838 }),
-    "31 total — 2 came to a shot (6%) · 3 lost within 3 actions (10%) · 26 neither (84%)",
-  );
+test("countShare formats aligned counts and shares and suppresses shares on small samples", () => {
+  assert.deepEqual(O.countShare(24, 125), { pct: 19, text: "24 · 19%", small: false });
+  assert.deepEqual(O.countShare(1, 5), { pct: 20, text: "1 · 20%", small: false });
+  assert.deepEqual(O.countShare(2, 4), { pct: null, text: "2", small: true });
+  assert.deepEqual(O.countShare(0, 4), { pct: null, text: "0", small: true });
+  assert.deepEqual(O.countShare(1196, 1504), { pct: 80, text: "1,196 · 80%", small: false });
+  assert.deepEqual(O.countShare(null, 5), { pct: null, text: "–", small: false });
+  assert.deepEqual(O.countShare(0, 0), { pct: null, text: "–", small: false });
+  assert.deepEqual(O.countShare(2, 4, { minN: 3 }), { pct: 50, text: "2 · 50%", small: false });
 });
 
-test("combinedText guards n >= 20 and writes the exact combined sentence", () => {
+test("shortSeason and spanTotalLabel keep multi-season totals unambiguous", () => {
+  assert.equal(O.shortSeason(2025), "25/26");
+  assert.equal(O.shortSeason(1999), "99/00");
+  assert.equal(O.spanTotalLabel(1), "Season total");
+  assert.equal(O.spanTotalLabel(0), "Season total");
+  assert.equal(O.spanTotalLabel(2), "2-season total");
+  assert.equal(O.spanTotalLabel(3), "3-season total");
+});
+
+test("adjusted percentile wording never claims a raw share beat a percentage of peers", () => {
   assert.equal(
-    combinedText({ n: 164, shot: 29, lost: 54, other: 81 }),
-    "Of 164 progressive passes and carries: 29 (18%) were in a move that came to a shot · 54 (33%) were followed by his side losing the ball within three more actions · 81 (49%) were in moves that did neither.",
-  );
-  assert.equal(combinedText({ n: 19, shot: 1, lost: 4, other: 14 }), null);
-  assert.equal(combinedText(null), null);
-  assert.equal(combinedText({}), null);
-  assert.equal(
-    combinedText({ n: 20, shot: 5, lost: 5 }),
-    "Of 20 progressive passes and carries: 5 (25%) were in a move that came to a shot · 5 (25%) were followed by his side losing the ball within three more actions · 10 (50%) were in moves that did neither.",
+    O.adjustedPctTitle(16.2),
+    "Adjusted role percentile: 16th (shrinkage and shared ties; not a raw share rank)",
   );
   assert.equal(
-    combinedText({ n: 31, shot: 2, lost: 3, other: 26, shot_share: 0.065, lost_share: 0.097, other_share: 0.838 }),
-    "Of 31 progressive passes and carries: 2 (6%) were in a move that came to a shot · 3 (10%) were followed by his side losing the ball within three more actions · 26 (84%) were in moves that did neither.",
+    O.adjustedPctTitle(44, { lowerIsBetter: true }),
+    "Adjusted role percentile: 44th (shrinkage and shared ties; not a raw share rank; lower is better)",
   );
+  for (const pct of [5.8, 16.2, 99]) {
+    const title = O.adjustedPctTitle(pct);
+    assert.ok(title.includes("shrinkage") && title.includes("ties"));
+    assert.ok(!/higher than|lower than|beating|% of (role )?peers/i.test(title), title);
+    assert.ok(!/higher than|lower than|beating|\d+% of/i.test(title), title);
+  }
+});
+
+test("adjustedPercentile separates adjusted, unavailable, pool and unranked states", () => {
+  const takeOn = {
+    key: "takeon_shot_pct", label: "Take-ons won", unit: "take-ons won", min_attempts: 8,
+    shot: { his: { n: 42, num: 0, value: 0, qualified: true, pct: 5.8 }, role: { n: 120, median: 0.014 }, league: { n: 280 } },
+  };
+  const adjusted = O.adjustedPercentile(takeOn.shot, takeOn);
+  assert.equal(adjusted.state, "adjusted");
+  assert.equal(adjusted.text, "6th pct");
+  assert.equal(adjusted.short, "6th");
+  assert.equal(adjusted.title, "Adjusted role percentile: 6th (shrinkage and shared ties; not a raw share rank)");
+  assert.ok(!/higher than|of peers|% of/i.test(adjusted.title));
+
+  const lost = O.adjustedPercentile({ his: { n: 10, qualified: true, pct: 44 } }, { unit: "moves", min_attempts: 5 }, { lowerIsBetter: true });
+  assert.equal(lost.text, "44th pct");
+  assert.ok(lost.title.endsWith("lower is better)"));
+
+  const n0 = O.adjustedPercentile({ his: { n: 0, qualified: false } }, { unit: "crosses attempted", min_attempts: 10 });
+  assert.equal(n0.state, "unranked");
+  assert.equal(n0.text, "no actions");
+  assert.equal(n0.title, "no crosses attempted yet");
+
+  const min = O.adjustedPercentile({ his: { n: 7, qualified: false, role_applies: true, in_pool: true, meets_min: false } }, { unit: "crosses attempted", min_attempts: 10 });
+  assert.equal(min.state, "unranked");
+  assert.equal(min.text, "needs ≥10");
+  assert.equal(min.short, "needs ≥10");
+  assert.equal(min.title, "not ranked: needs at least 10 crosses attempted");
+
+  const minutes = O.adjustedPercentile({ his: { n: 20, qualified: false, role_applies: true, in_pool: false, meets_min: true } }, { unit: "moves", min_attempts: 50 });
+  assert.equal(minutes.text, "needs minutes");
+  assert.equal(minutes.title, "not ranked: needs more event minutes (event-minute pool)");
+
+  const role = O.adjustedPercentile({ his: { n: 20, qualified: false, role_applies: false, in_pool: false, meets_min: true } }, { unit: "moves", min_attempts: 50 });
+  assert.equal(role.text, "role n/a");
+  assert.equal(role.title, "not ranked: this role is not ranked here");
+
+  const unavailable = O.adjustedPercentile({ his: { n: 164, qualified: true, pct: null }, role: { n: 35 } }, { unit: "progressive passes and carries", min_attempts: 20 });
+  assert.equal(unavailable.state, "unavailable");
+  assert.equal(unavailable.text, "–");
+  assert.equal(unavailable.title, "No adjusted role percentile for this view");
+
+  const noPool = O.adjustedPercentile({ his: { n: 20, qualified: true, pct: null }, role: null }, { unit: "moves", min_attempts: 50 });
+  assert.equal(noPool.state, "pool");
+  assert.equal(noPool.text, "–");
+  assert.equal(noPool.title, "not enough qualified players yet");
+
+  const blank = O.adjustedPercentile(null, takeOn);
+  assert.equal(blank.state, "none");
+  assert.equal(blank.text, "–");
+});
+
+test("xgImpact distinguishes missing shot data, no shots and missing Understat xG", () => {
+  assert.deepEqual(O.xgImpact({ shots: 3, xg: 0.46, xg_known: 3 }), {
+    state: "known", value: "0.46", note: "known for 3 of 3",
+  });
+  assert.deepEqual(O.xgImpact({ shots: 3, xg: null, xg_known: 0 }), {
+    state: "no-xg", value: "no xG yet", note: "no Understat xG for these shots",
+  });
+  assert.deepEqual(O.xgImpact({ shots: 0, xg: null, xg_known: 0 }), {
+    state: "no-shots", value: "–", note: "no shots",
+  });
+  assert.deepEqual(O.xgImpact({ shots: null, xg: null, xg_known: null }), {
+    state: "unavailable", value: "–", note: "no shot impact data",
+  });
+  assert.deepEqual(O.xgImpact({ shots: 3, xg: 0.46, xg_known: 3 }, { available: false }), {
+    state: "unavailable", value: "–", note: "no shot impact data",
+  });
+  assert.deepEqual(O.xgImpact(null), {
+    state: "unavailable", value: "–", note: "no shot impact data",
+  });
+});
+
+test("coverageSummary shows scope gaps without implying full coverage or double counting event-only rows", () => {
+  const matches = [
+    ...Array.from({ length: 36 }, () => ({ season: 2025, events: true })),
+    ...Array.from({ length: 29 }, () => ({ season: 2026, events: true })),
+  ];
+  const gap = O.coverageSummary({
+    coverage: { appearances: 65, roster_events: 65, no_events: 0, event_only: 0, events: 65 },
+    matches, seasons: [2024, 2025, 2026], profileGames: 101, profileSeasons: [2024, 2025, 2026],
+  });
+  assert.deepEqual(gap, {
+    eventRows: 65, listed: 65, listedWithEvents: 65, listedNoEvents: 0, eventOnly: 0,
+    eventSeasons: [2025, 2026], scopeSeasons: [2024, 2025, 2026], missingSeasons: [2024],
+    seasonCount: 3, representedCount: 2, profileTotal: 101, profileSameScope: true,
+    profileComparable: true, profileNotListed: 36, listedExceedsProfile: false,
+  });
+
+  const listedWithEventRows = [...Array.from({ length: 36 }, () => ({ season: 2025, events: true })),
+    ...Array.from({ length: 27 }, () => ({ season: 2026, events: true })),
+    { season: 2025, events: false }];
+  const withEventOnly = O.coverageSummary({
+    coverage: { appearances: 65, roster_events: 63, no_events: 2, event_only: 2, events: 65 },
+    matches: [...listedWithEventRows, { season: 2025, events: true }, { season: 2026, events: true }, { season: 2025, events: false }],
+    seasons: [2024, 2025, 2026], profileGames: 101, profileSeasons: [2024, 2025, 2026],
+  });
+  assert.equal(withEventOnly.eventRows, 65);
+  assert.equal(withEventOnly.listedWithEvents + withEventOnly.eventOnly, withEventOnly.eventRows);
+  assert.equal(withEventOnly.eventOnly, 2);
+  assert.equal(withEventOnly.listedNoEvents, 2);
+  assert.equal(withEventOnly.profileNotListed, 36);
+  assert.equal(withEventOnly.representedCount, 2);
+  assert.deepEqual(withEventOnly.missingSeasons, [2024]);
+
+  const otherScope = O.coverageSummary({
+    coverage: { appearances: 65, roster_events: 65, no_events: 0, event_only: 0, events: 65 },
+    matches, seasons: [2024, 2025, 2026], profileGames: 101, profileSeasons: [2025, 2026],
+  });
+  assert.equal(otherScope.profileSameScope, false);
+  assert.equal(otherScope.profileComparable, false);
+  assert.equal(otherScope.profileNotListed, null);
+  assert.equal(otherScope.profileTotal, 101);
+
+  const inverted = O.coverageSummary({
+    coverage: { appearances: 65, roster_events: 65, no_events: 0, event_only: 0, events: 65 },
+    matches, seasons: [2024, 2025, 2026], profileGames: 60, profileSeasons: [2024, 2025, 2026],
+  });
+  assert.equal(inverted.profileComparable, true);
+  assert.equal(inverted.profileNotListed, 0);
+  assert.equal(inverted.listedExceedsProfile, true);
+
+  const noProfile = O.coverageSummary({ coverage: { appearances: 3, roster_events: 2, no_events: 1, event_only: 0 }, matches: [], seasons: [2026] });
+  assert.equal(noProfile.eventRows, 2);
+  assert.equal(noProfile.profileTotal, null);
+  assert.equal(noProfile.profileComparable, false);
+  assert.equal(noProfile.profileNotListed, null);
+  assert.equal(noProfile.representedCount, 0);
+  assert.deepEqual(noProfile.missingSeasons, [2026]);
 });
 
 test("pctText and sharePct format valid fractions and guard non-numbers", () => {
@@ -337,39 +449,6 @@ test("viewOf selects a view and defaults to shot", () => {
   assert.equal(viewOf(undefined, "lost"), null);
 });
 
-test("baselineLine joins available role and league phrases with exact wording", () => {
-  assert.equal(
-    baselineLine(shotBaseline, { groupLabel: "Midfielder" }),
-    "Typical midfielder 16% · Best in league 44% (Name)",
-  );
-  assert.equal(
-    baselineLine(shotBaseline, { groupLabel: "midfielder" }),
-    "Typical midfielder 16% · Best in league 44% (Name)",
-  );
-  assert.equal(
-    baselineLine({ ...shotBaseline, shot: { ...shotBaseline.shot, role: null } }, { groupLabel: "Midfielder" }),
-    "Best in league 44% (Name)",
-  );
-  assert.equal(
-    baselineLine({ ...shotBaseline, shot: { ...shotBaseline.shot, league: null } }, { groupLabel: "Midfielder" }),
-    "Typical midfielder 16%",
-  );
-  assert.equal(
-    baselineLine({ ...shotBaseline, shot: { ...shotBaseline.shot, role: null, league: null } }, { groupLabel: "Midfielder" }),
-    "Not enough qualified players yet",
-  );
-  assert.equal(
-    baselineLine({ ...shotBaseline, shot: { ...shotBaseline.shot, role: { median: null, best: { name: "Name" } }, league: null } }, { groupLabel: "Midfielder" }),
-    "Not enough qualified players yet",
-  );
-  assert.equal(baselineLine(shotBaseline, { groupLabel: "Midfielder", view: "lost" }), null);
-  assert.equal(
-    baselineLine(lostBaseline, { groupLabel: "Midfielder", view: "lost" }),
-    "Typical midfielder 20% · Best in league 16% (Lead)",
-  );
-  assert.equal(baselineLine(null, { groupLabel: "Midfielder" }), null);
-});
-
 test("baselineTitle names role best, league leader and qualification", () => {
   assert.equal(
     baselineTitle(shotBaseline, { groupLabel: "Midfielder" }),
@@ -409,31 +488,6 @@ test("qualificationText and leaderVolume format sample wording", () => {
   assert.equal(leaderVolume({ n: 10 }, "moves"), "0 of 10 moves");
 });
 
-test("baselineSentence writes the full comparison sentence and handles missing pools", () => {
-  assert.equal(
-    baselineSentence(shotBaseline, { groupLabel: "Midfielder" }),
-    "Midfielders: typical 16% · best 38% (Name, 23 of 60) · League: typical 14% · best 44% (Name, 22 of 50) · 286 qualified (min. 15 progressive passes)",
-  );
-  assert.equal(
-    baselineSentence(lostBaseline, { groupLabel: "Midfielder", view: "lost" }),
-    "Midfielders: typical 20% · best 15% (Safe, 6 of 40) · League: typical 25% · best 16% (Lead, 8 of 50) · 300 qualified (min. 20 progressive passes and carries) · lower is better",
-  );
-  assert.equal(
-    baselineSentence({ ...shotBaseline, shot: { ...shotBaseline.shot, role: null } }, { groupLabel: "Midfielder" }),
-    "Midfielders: not enough qualified players · League: typical 14% · best 44% (Name, 22 of 50) · 286 qualified (min. 15 progressive passes)",
-  );
-  assert.equal(
-    baselineSentence({ ...shotBaseline, shot: { ...shotBaseline.shot, league: null } }, { groupLabel: "Midfielder" }),
-    "Midfielders: typical 16% · best 38% (Name, 23 of 60) · League: not enough qualified players",
-  );
-  assert.equal(
-    baselineSentence({ ...shotBaseline, shot: { ...shotBaseline.shot, role: null, league: null } }, { groupLabel: "Midfielder" }),
-    "Midfielders: not enough qualified players · League: not enough qualified players",
-  );
-  assert.equal(baselineSentence(null, { groupLabel: "Midfielder" }), "");
-  assert.equal(baselineSentence(shotBaseline, { groupLabel: "Midfielder", view: "lost" }), "");
-});
-
 test("hisText shows volume and share, or a dash with no actions", () => {
   assert.equal(hisText(shotBaseline.shot, shotBaseline), "24 of 125 · 19%");
   assert.equal(hisText(lostBaseline.lost, lostBaseline), "54 of 164 · 33%");
@@ -453,8 +507,6 @@ test("hisText shows volume and share, or a dash with no actions", () => {
       },
     },
   };
-  assert.equal(baselineLine(rounded, { groupLabel: "Midfielder" }), "Typical midfielder 16% · Best in league 6% (Boundary)");
-  assert.ok(baselineSentence(rounded, { groupLabel: "Midfielder" }).includes("best 6% (Boundary, 2 of 31)"));
   assert.ok(baselineTitle(rounded, { groupLabel: "Midfielder" }).includes("League leader: Boundary, Team, 6%, 2 of 31 progressive passes"));
 });
 

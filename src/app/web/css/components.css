@@ -162,6 +162,9 @@ table.data { width: 100%; font-size: var(--fs-sm); font-variant-numeric: tabular
 table.data th, table.data td { padding: 0 12px; height: 40px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); vertical-align: middle; }
 table.data.dense th, table.data.dense td { height: 34px; padding: 0 10px; }
 table.data.tight th, table.data.tight td { padding: 0 8px; }
+table.data.compact th, table.data.compact td { padding: 0 7px; }
+table.data.compact th:first-child, table.data.compact td:first-child { padding-left: 12px; }
+table.data.compact th:last-child, table.data.compact td:last-child { padding-right: 12px; }
 table.data.tight th:first-child, table.data.tight td:first-child { padding-left: 16px; }
 table.data.tight th:last-child, table.data.tight td:last-child { padding-right: 16px; }
 table.data thead th {

@@ -560,22 +560,77 @@ await check("profile actions card explains what followed each action", async () 
   page.on("request", onRequest);
   try {
     await go("/player/" + id);
-    await page.waitForSelector(".outcome-card .ob-breakdown", { timeout: 30000 });
-    const text = await page.locator(".card", { hasText: "What his actions led to" }).first().innerText();
-    expect(/\d+ total — \d+ came to a shot(?: \(\d+%\))?/.test(text), "each row should say its breakdown: " + text.slice(0, 500));
-    expect(text.includes("lost within 3 actions"), "the breakdown should use the lost within 3 actions wording");
-    expect(/length is how often|how often he did it/.test(text), "the card should say the bar's length is how often he did it");
-    const baselines = await page.locator(".outcome-card .ob-baseline").allInnerTexts();
-    expect(baselines.some((b) => /Typical \w+ \d+% · Best in league \d+% \(.+\)/.test(b)), "each row should show its role and league baseline: " + baselines.slice(0, 3).join(" | "));
-    const baselineTitle = await page.locator(".outcome-card .ob-baseline").first().getAttribute("title");
-    expect(baselineTitle && baselineTitle.includes("min."), "the baseline should explain its qualification on hover: " + baselineTitle);
-    if ((await page.locator(".outcome-lead").count()) > 0) {
-      expect(/Of \d+ progressive passes and carries: \d+ \(\d+%\) were in a move that came to a shot/.test(text), "the combined sentence should explain progressive passes and carries");
+    await page.waitForSelector(".outcome-card .oc-row", { timeout: 30000 });
+    const card = page.locator(".card", { hasText: "What his actions led to" }).first();
+    const text = await card.innerText();
+    expect(/Action/i.test(text) && /Total/i.test(text) && /Shot/i.test(text) && /Lost ≤3/i.test(text) && /Neither/i.test(text) && /No shot/i.test(text) && /Adj role pct/i.test(text),
+      "the compact outcome sheet should carry short aligned labels: " + text.slice(0, 500));
+    expect((await card.locator(".outcome-side").count()) === 0 && (await card.locator(".outcome-lead").count()) === 0 && (await card.locator(".outcome-stat").count()) === 0,
+      "narrative sidebar and lead sentences should be gone");
+    const legend = card.locator(".ob-legend");
+    const legendText = await legend.first().innerText();
+    expect((await legend.count()) === 1 && /Shot/.test(legendText) && /Lost ≤3/.test(legendText) && /Neither \/ no shot/.test(legendText) && /volume/i.test(legendText),
+      "the small legend should name shot, loss, remainder and volume: " + legendText);
+    const actionRows = card.locator(".oc-row:not(.oc-combined):not(.oc-moves)");
+    expect((await actionRows.count()) >= 4, "each action kind should be a compact row");
+    expect((await card.locator(".oc-bar .ob-fill").count()) === (await actionRows.count()), "every action row should keep its volume bar");
+    expect((await card.locator(".oc-row:not(.oc-combined):not(.oc-moves) .oc-base").count()) === (await actionRows.count()), "every action row should carry its inline role and league baseline");
+    const firstBaseline = await card.locator(".oc-base").first().innerText();
+    expect(/\d+% · \d+% .+/.test(firstBaseline), "inline baseline should give the role median and named league best: " + firstBaseline);
+    const baselineTitle = await card.locator(".oc-base").first().getAttribute("title");
+    const leaderName = (/League leader: ([^,]+),/.exec(baselineTitle || "") || [])[1];
+    expect(leaderName && firstBaseline.includes(leaderName), "the inline baseline should name the league best: " + firstBaseline);
+    expect(baselineTitle && baselineTitle.includes("min.") && baselineTitle.includes("Best "), "the baseline should explain its role best and qualification on hover: " + baselineTitle);
+    const parseCount = (t) => { const m = /^(\d[\d,]*)/.exec(t.trim()); return m ? Number(m[1].replace(/,/g, "")) : null; };
+    const cells = async (row, cls) => (await row.locator("." + cls).innerText()).trim();
+    const prog = card.locator('.oc-row[data-key="progpass_shot_pct"]').first();
+    expect((await prog.count()) === 1, "progressive passes row missing");
+    const pTotal = parseCount(await cells(prog, "oc-total"));
+    const pShot = parseCount(await cells(prog, "oc-shot"));
+    const pLost = parseCount(await cells(prog, "oc-lost"));
+    const pNeither = parseCount(await cells(prog, "oc-neither"));
+    expect(pTotal > 0 && pShot + pLost + pNeither === pTotal, `row components must sum to the total (${pShot}+${pLost}+${pNeither} vs ${pTotal})`);
+    for (const [cls, count] of [["oc-shot", pShot], ["oc-lost", pLost], ["oc-neither", pNeither]]) {
+      const cellText = await cells(prog, cls);
+      expect(cellText.includes(`${Math.round((count / pTotal) * 100)}%`), `${cls} should show its share from raw counts: ${cellText} for ${count} of ${pTotal}`);
     }
-    const side = await page.locator(".outcome-side").innerText();
-    expect(/Moves he was part of: [\d,]+ — [\d,]+ came to a shot \(\d+%/.test(side), "the sidebar should say what moves he was part of led to: " + side.slice(0, 300));
-    expect(/per 90 of event minutes/.test(side), "the sidebar should give per-90 rates of event minutes");
-    expect(text.includes("Came to a shot is what the move did next"), "the visible note should explain what came to a shot means");
+    expect((await cells(prog, "oc-noshot")) === "–", "a row with a lost counter should leave No shot blank");
+    const cross = card.locator('.oc-row[data-key="cross_shot_pct"]').first();
+    if (await cross.count()) {
+      const cTotal = parseCount(await cells(cross, "oc-total"));
+      const cShot = parseCount(await cells(cross, "oc-shot"));
+      const cNoShot = parseCount(await cells(cross, "oc-noshot"));
+      expect(cShot + cNoShot === cTotal, `shot-only remainder should sum with shot to total (${cShot}+${cNoShot} vs ${cTotal})`);
+      expect((await cells(cross, "oc-lost")) === "–" && (await cells(cross, "oc-neither")) === "–", "crosses have no lost counter and no Neither cell");
+      expect((await cross.getAttribute("class")).includes("faint") || cTotal >= 5, "small samples keep the faded rule");
+    }
+    const small = card.locator(".oc-row.faint").first();
+    if (await small.count()) {
+      const shareCells = await small.locator(".oc-shot, .oc-lost, .oc-neither, .oc-noshot").allInnerTexts();
+      expect(shareCells.some((t) => !t.includes("%")), "a row under 5 actions should show counts without shares: " + shareCells.join(" | "));
+      const fillOpacity = await small.locator(".ob-fill").evaluate((el) => Number(getComputedStyle(el).opacity));
+      expect(fillOpacity < 1, "the faded row should fade its bar, not the text: " + fillOpacity);
+    }
+    expect(/estimate/.test(await card.locator('.oc-row[data-key="carryprog_shot_pct"]').first().innerText()), "estimated carries should be labelled");
+    const combined = card.locator('.oc-row[data-key="progact_shot_pct"]').first();
+    expect((await combined.count()) === 1, "combined progressive passes and carries row missing");
+    const combTotal = parseCount(await cells(combined, "oc-total"));
+    const combShot = parseCount(await cells(combined, "oc-shot"));
+    const combLost = parseCount(await cells(combined, "oc-lost"));
+    const combNeither = parseCount(await cells(combined, "oc-neither"));
+    expect(combShot + combLost + combNeither === combTotal && combTotal >= 20, "combined passes and carries keep their breakdown: " + [combTotal, combShot, combLost, combNeither].join("/"));
+    const moves = card.locator(".oc-row.oc-moves").first();
+    expect((await moves.count()) === 1 && /Moves he was part of/.test(await moves.innerText()), "move participation row missing");
+    expect(/\d+ · \d+%/.test(await cells(moves, "oc-shot")), "move participation should show shots with share");
+    const movesFoot = await card.locator(".oc-moves-foot").innerText();
+    expect(/Moves lost/.test(movesFoot) && /Opponents' moves ended/.test(movesFoot) && /\/90/.test(movesFoot), "moves lost and opponents' moves ended should keep counts and per-90 rates: " + movesFoot);
+    const info = card.locator(".card-title .info").first();
+    expect((await info.count()) === 1, "the card should keep concise definitions in its help disclosure");
+    await hoverSteadily(info);
+    await page.waitForFunction(() => /completion/i.test(document.querySelector(".tooltip.on")?.innerText || ""), null, { timeout: 5000 });
+    const tip = await page.locator(".tooltip.on").innerText();
+    expect(/completion/i.test(tip) && /not necessarily his error/i.test(tip) && /estimate/i.test(tip), "the help should preserve the outcome definitions and caveats: " + tip.slice(0, 300));
+    await page.mouse.move(0, 0);
     const more = page.locator(".outcome-more");
     expect((await more.count()) === 1 && (await more.innerText()).includes("Match by match and league comparison"), "the card should link to the match-by-match tab");
     expect((await more.evaluate((el) => el.tagName)) === "BUTTON", "the profile card action should be a button");
@@ -590,26 +645,37 @@ await check("actions led to tab reconciles and compares with the league", async 
   const id = await eventPlayer();
   expect(id != null, "no outfield player with event data in the demo world");
   await go("/player/" + id);
-  await page.waitForSelector(".outcome-card .ob-breakdown", { timeout: 30000 });
-  const firstBreakdown = (await page.locator(".outcome-card .ob-breakdown").first().innerText()).trim();
-  expect(firstBreakdown.length > 0, "the profile should show a breakdown line");
+  await page.waitForSelector(".outcome-card .oc-row", { timeout: 30000 });
+  const sharedRow = async () => (await page.locator('.outcome-card .oc-row[data-key="progpass_shot_pct"]').first().innerText()).trim();
+  const firstRow = await sharedRow();
+  expect(firstRow.length > 0, "the profile should show a compact breakdown row");
   await page.locator(".outcome-more").click();
   await settled();
   expect(page.url().includes("tab=outcomes"), "the card action should open the outcomes tab: " + page.url());
   const selectedTab = page.locator(".tabs button[aria-selected='true']");
   expect((await selectedTab.count()) === 1 && (await selectedTab.first().innerText()).includes("Actions led to"), "the Actions led to tab should be selected");
-  await page.waitForSelector(".outcome-card .ob-breakdown", { timeout: 30000 });
-  const tabBreakdowns = (await page.locator(".outcome-card .ob-breakdown").allInnerTexts()).map((t) => t.trim());
-  expect(tabBreakdowns.includes(firstBreakdown), "the tab should show the same breakdown as the profile: " + firstBreakdown + " | " + tabBreakdowns.join(" | "));
+  await page.waitForSelector(".outcome-card .oc-row", { timeout: 30000 });
+  expect((await sharedRow()) === firstRow, "the tab should show the same shared breakdown row as the profile: " + firstRow);
+  const tabText = await bodyText();
+  expect(!/What happened after each kind|came to a shot is what the move did next|Ranked by raw share among qualified players/.test(tabText), "old narrative copy should be gone from the tab");
+
+  const cardTitles = (await page.locator("main .card .card-title").allInnerTexts()).map((t) => t.trim());
+  const order = ["Contribution summary", "What his actions led to", "Compared with the league", "Match by match", "His impact on each match", "League leaders"];
+  const positions = order.map((t) => cardTitles.findIndex((x) => x.includes(t)));
+  expect(positions.every((p) => p >= 0), "all tab cards should be present in order: " + JSON.stringify(cardTitles));
+  expect(positions.every((p, i) => i === 0 || p > positions[i - 1]), "tab order should be summary/coverage, breakdown, comparison, match tables, leaders: " + JSON.stringify(cardTitles));
+  const contrib = page.locator(".contrib-card");
+  expect((await contrib.locator(".cov-strip").count()) === 1, "coverage strip should sit first with the contribution summary");
+  expect((await contrib.locator(".impact-tiles .tile").count()) === 4, "the top summary should reuse the four impact stats");
+  expect(((await contrib.innerText()).match(/known for/g) || []).length <= 1, "known xG coverage should not be repeated in the top summary");
   await noBug();
 
   const matchCard = page.locator(".card", { hasText: "Match by match" }).first();
   expect((await matchCard.locator("table.data tbody tr").count()) > 3, "the match-by-match table should list his matches");
-  expect((await matchCard.locator(".table-total").count()) === 1, "the match table should carry a season total");
+  expect((await matchCard.locator(".table-total").count()) === 1, "the match table should carry a totals footer");
   const headers = (await matchCard.locator("thead tr:last-child th").allInnerTexts()).map((t) => t.trim().toLowerCase());
   const totalCol = headers.findIndex((t) => t === "total");
   expect(totalCol >= 0, "the match table should carry a Total column: " + headers.join(" | "));
-  // first row with event data (the newest match may not have any yet)
   const rows = matchCard.locator("table.data tbody tr");
   const rowCount = await rows.count();
   let rowIdx = 0;
@@ -628,15 +694,14 @@ await check("actions led to tab reconciles and compares with the league", async 
   expect(shareCol >= 0, "the match table should carry a Share column: " + headers.join(" | "));
   const kindSelect = matchCard.locator("select");
   const kindValues = await kindSelect.locator("option").evaluateAll((opts) => opts.map((o) => o.value));
-  // A match with 1–4 actions of a kind has too small a share to read: its Share cell must fade (.small-share) and say why on hover.
   let small = null;
   for (const kv of kindValues) {
     if ((await kindSelect.inputValue()) !== kv) {
       await kindSelect.selectOption(kv);
       await settled();
     }
-    const n = await rows.count();
-    for (let i = 0; i < n; i++) {
+    const nRows = await rows.count();
+    for (let i = 0; i < nRows; i++) {
       const cells = rows.nth(i).locator("td");
       const totalText = (await cells.nth(totalCol).innerText()).trim();
       if (!/^\d+$/.test(totalText)) continue;
@@ -647,6 +712,7 @@ await check("actions led to tab reconciles and compares with the league", async 
     }
     if (small) break;
   }
+  expect(small != null, "the demo fixture should include a match with 1–4 actions to check the per-match share caveat");
   if (small) {
     const faded = small.cell.locator(".small-share");
     expect((await faded.count()) === 1, `a match with ${small.total} ${small.kv} actions (1–4) must fade its Share cell with .small-share`);
@@ -655,41 +721,71 @@ await check("actions led to tab reconciles and compares with the league", async 
     const shareText = (await faded.innerText()).trim();
     expect(/^\d+%$/.test(shareText), "the faded share should still show its share: " + shareText);
   }
+  await kindSelect.selectOption("progpass_shot_pct");
+  await settled();
+  const payload = await (await page.request.get(`${base}/api/player/${id}/outcomes?league=EPL`)).json();
+  const progItem = payload.summary.items.find((x) => x.key === "progpass_shot_pct");
+  const footerText = await matchCard.locator(".table-total").innerText();
+  expect(/Season total/i.test(footerText) && footerText.includes(String(progItem.n)) && footerText.includes(String(progItem.shot)), "the totals footer should reconcile with the summary counts: " + footerText);
+  expect(footerText.includes(`${Math.round((progItem.shot / progItem.n) * 100)}%`), "the totals footer should show shares from raw counts: " + footerText);
 
   const impactCard = page.locator(".card", { hasText: "His impact on each match" }).first();
-  expect((await impactCard.locator(".tile").count()) === 4, "the impact card should carry four tiles");
+  expect((await impactCard.locator(".tile").count()) === 0, "impact tiles should live once in the top summary, not duplicate in the table card");
   const impactText = await impactCard.innerText();
-  expect(/known for \d+ of \d+|no xG yet/.test(impactText), "the impact card should say how much xG is known: " + impactText.slice(0, 300));
+  expect(/known \d+\/\d+|no xG yet/.test(impactText), "each xG cell should say how much xG is known: " + impactText.slice(0, 300));
   const impactHeaders = (await impactCard.locator("thead tr:last-child th").allInnerTexts()).map((t) => t.trim());
-  for (const h of ["Share of his side's shots", "Share of his side's known xG", "Shots (unique)"]) {
-    expect(impactHeaders.includes(h), `the impact table should carry the column "${h}": ${impactHeaders.join(" | ")}`);
+  for (const h of ["Shots", "Shot share", "xG share"]) {
+    expect(impactHeaders.includes(h), `the impact table should carry the short column "${h}": ${impactHeaders.join(" | ")}`);
   }
+  const impactHead = await impactCard.locator("thead").innerText();
+  expect(/Team context/i.test(impactHead) && /Moves he was part of/i.test(impactHead), "impact bands should keep moves and team context: " + impactHead);
+  expect(/whole match/i.test(impactText) && /all minutes/i.test(impactText) && /unique/i.test(impactText), "the impact card should define whole-team shares and unique shots concisely: " + impactText.slice(-400));
   expect((await impactCard.locator("table.data tbody tr").count()) > 3, "the impact table should list his matches");
 
   const cmpCard = page.locator(".card", { hasText: "Compared with the league" }).first();
-  expect((await cmpCard.locator(".ref-strip").count()) >= 4, "the shot comparison should show at least four reference strips");
+  expect((await cmpCard.locator(".cmp-mrow").count()) === 7, "the shot view should keep all seven action rows");
+  expect((await cmpCard.locator(".ref-strip").count()) === 7, "the shot comparison should show a reference strip for each row");
   const stripAria = await cmpCard.locator(".ref-strip").first().getAttribute("aria-label");
   expect(/Middle half 25% to 75% \(\d+%–\d+%\)/.test(stripAria) && /Median \d+%/.test(stripAria) && /Him \d+%/.test(stripAria) && /Best .+ \d+%/.test(stripAria),
     "the reference strip should describe the quartiles, median, him and best: " + stripAria);
   const cmpText = await cmpCard.innerText();
-  expect(/qualified \(min\. \d+ /.test(cmpText), "each comparison sentence should say how many qualified and the minimum attempts: " + cmpText.slice(0, 400));
-  expect(/best \d+% \(.+/.test(cmpText), "each comparison sentence should name the best player: " + cmpText.slice(0, 400));
+  expect(/Action/i.test(cmpText) && /Player/i.test(cmpText) && /Role/i.test(cmpText) && /League/i.test(cmpText) && /Adj pct/i.test(cmpText) && /Pool/i.test(cmpText), "the comparison matrix should have aligned headers: " + cmpText.slice(0, 400));
+  expect((await cmpCard.locator(".cmp-sentence").count()) === 0 && (await cmpCard.locator(".ref-caption").count()) === 0, "duplicate per-row sentences and captions should be gone");
+  const cmpLegend = await cmpCard.locator(".cmp-legend").innerText();
+  expect(/middle half/i.test(cmpLegend) && /median/i.test(cmpLegend) && /best/i.test(cmpLegend) && /him/i.test(cmpLegend), "the distribution legend should stay concise and complete: " + cmpLegend);
+  const progBase = payload.baselines.progpass_shot_pct.shot;
+  expect(cmpText.includes(progBase.role.best.name) && cmpText.includes(`${progBase.role.best.shot}/${progBase.role.best.n}`), "role best should show its name and volume: " + cmpText.slice(0, 400));
+  expect(cmpText.includes(progBase.league.best.name) && cmpText.includes(`${progBase.league.best.shot}/${progBase.league.best.n}`), "league best should show its name and volume");
+  const progRow = cmpCard.locator('.cmp-mrow[data-key="progpass_shot_pct"]');
+  expect(/min\s*15/i.test(await progRow.locator(".cmp-pool").innerText()), "each comparison row should show the qualified pool and minimum attempts: " + (await progRow.locator(".cmp-pool").innerText()));
+  expect(/progressive passes/i.test(await progRow.locator(".cmp-pool").getAttribute("title") || ""), "the qualification title should name the minimum in full");
+  const takeRow = cmpCard.locator('.cmp-mrow[data-key="takeon_shot_pct"]');
+  const takeTitle = await takeRow.locator(".cmp-pct").getAttribute("title");
+  expect(!/higher than|lower than|beating|% of/i.test(takeTitle), "take-ons percentile tooltip must not claim a raw share beat peers: " + takeTitle);
+  const adjustedTitle = await cmpCard.locator('.cmp-mrow .cmp-pct[data-state="adjusted"]').first().getAttribute("title");
+  expect(/Adjusted role percentile/i.test(adjustedTitle) && /shrinkage/i.test(adjustedTitle) && /ties/i.test(adjustedTitle), "an adjusted percentile must say shrinkage and ties: " + adjustedTitle);
+  const pctTitles = await cmpCard.locator(".cmp-pct").evaluateAll((els) => els.map((e) => e.getAttribute("title") || ""));
+  expect(pctTitles.every((t) => !/higher than|lower than|beating|\d+% of/i.test(t)), "no adjusted percentile tooltip should claim a raw share beat peers: " + pctTitles.join(" | "));
   await cmpCard.getByRole("button", { name: "Lost within 3 actions" }).click();
   await settled();
   expect(page.url().includes("oc=lost"), "the picked outcome should be in the address: " + page.url());
-  expect((await cmpCard.locator(".ref-strip").count()) === 4, "the lost view should show the four lost kinds");
+  expect((await cmpCard.locator(".cmp-mrow").count()) === 4, "the lost view should show the four lost kinds");
   expect(!(await cmpCard.innerText()).includes("Moves he was part of"), "the moves row has no lost view and should disappear");
   const lostAria = await cmpCard.locator(".ref-strip").first().getAttribute("aria-label");
   expect(lostAria.includes("lower is better"), "the lost view's strip should say lower is better: " + lostAria);
+  expect(/lower is better/i.test(await cmpCard.locator(".cmp-legend").innerText()), "the lost view legend should say lower is better");
+  const lostTitles = await cmpCard.locator(".cmp-pct").evaluateAll((els) => els.map((e) => e.getAttribute("title") || ""));
+  expect(lostTitles.every((t) => !/higher than|lower than|beating|\d+% of/i.test(t)), "lost view adjusted percentile tooltips must stay truthful: " + lostTitles.join(" | "));
 
   const leaders = page.locator(".card", { hasText: "League leaders" }).first();
   const leaderRows = await leaders.locator("table.data tbody tr").count();
   expect(leaderRows >= 1 && leaderRows <= 10, "league leaders should show at most 10 rows: " + leaderRows);
-  // the kind picked in the match table carries over; put the leaders on the first kind where he qualifies so his place is shown
   await leaders.locator("select").selectOption("progpass_shot_pct");
   await settled();
   const leaderText = await leaders.innerText();
   expect((await leaders.locator(".his-row").count()) > 0 || /His place:/.test(leaderText), "the leaders table should mark his row or say his place: " + leaderText.slice(0, 200));
+  const leadersFoot = await leaders.locator(".leaders-foot").innerText();
+  expect(/Raw/i.test(leadersFoot) && /adjusted/i.test(leadersFoot) && /shrinkage|ties/i.test(leadersFoot), "leaders should keep raw ranks distinct from adjusted percentiles: " + leadersFoot);
   await leaders.locator("select").selectOption("cross_shot_pct");
   await settled();
   const lostBtn = leaders.getByRole("button", { name: "Lost within 3 actions" });
@@ -698,13 +794,199 @@ await check("actions led to tab reconciles and compares with the league", async 
   expect(lostTitle && lostTitle.includes("Crosses (attempts)"), "the disabled toggle should say why: " + lostTitle);
   const crossText = await leaders.innerText();
   expect(crossText.includes("Not ranked: needs at least 10 crosses attempted"), "crosses under the minimum should name the threshold: " + crossText.slice(-240));
-  const payload = await (await page.request.get(`${base}/api/player/${id}/outcomes?league=EPL`)).json();
   const crossLeaders = payload.baselines?.cross_shot_pct?.shot?.leaders || [];
   expect(crossLeaders.length > 0, "the demo world should have shot leaders for crosses");
   const firstLeaderRow = await leaders.locator("table.data tbody tr").first().innerText();
   expect(firstLeaderRow.includes(crossLeaders[0].name), `the leaders should show the shot view for crosses (${firstLeaderRow} vs ${crossLeaders[0].name})`);
   await noBug();
   expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+});
+await check("actions led to shows coverage gaps against profile games and event-only rows", async () => {
+  const id = 100844;
+  await go(`/player/${id}?league=EPL&season=2026&span=3&tab=outcomes`);
+  await page.waitForSelector(".contrib-card .cov-strip", { timeout: 30000 });
+  const profile = await (await page.request.get(`${base}/api/player/${id}?league=EPL&season=2026&seasons=2024,2025,2026`)).json();
+  const out = await (await page.request.get(`${base}/api/player/${id}/outcomes?league=EPL&season=2026&seasons=2024,2025,2026`)).json();
+  const profileGames = profile.detail.player.games;
+  const eventRows = out.coverage.events;
+  const eventSeasons = [...new Set(out.matches.filter((m) => m.events).map((m) => m.season))].sort();
+  const scopeSeasons = out.scope.seasons;
+  const missing = scopeSeasons.filter((s) => !eventSeasons.includes(s));
+  expect(profileGames > eventRows, `the demo fixture should have profile games beyond event rows: ${profileGames} vs ${eventRows}`);
+  expect(scopeSeasons.length > eventSeasons.length, "the demo fixture should have a season without event rows");
+  const strip = page.locator(".cov-strip");
+  const cellValue = async (cls) => (await strip.locator(`.${cls} .cov-value`).innerText()).trim();
+  const cellText = async (cls) => (await strip.locator(`.${cls}`).innerText()).trim();
+  expect(Number((await cellValue("cov-event-rows")).replace(/[^\d]/g, "")) === eventRows, "event rows should equal the endpoint coverage total: " + (await cellValue("cov-event-rows")));
+  expect(Number((await cellValue("cov-profile-games")).replace(/[^\d]/g, "")) === profileGames, "profile games should show the profile total, not the event total");
+  expect((await cellValue("cov-seasons")).replace(/\s/g, "") === `${eventSeasons.length}/${scopeSeasons.length}`, "seasons with events should show represented of selected: " + (await cellValue("cov-seasons")));
+  const profileText = await cellText("cov-profile-games");
+  const seasonsText = await cellText("cov-seasons");
+  expect(profileText.includes(`${profileGames - out.coverage.appearances} not listed`), "profile games should state how many have no listed row: " + profileText);
+  expect(missing.every((s) => seasonsText.includes(`${String(s).slice(-2)}/${String(s + 1).slice(-2)}`)), "coverage should name the missing season: " + seasonsText);
+  const ocTake = await page.locator('.outcome-card .oc-row[data-key="takeon_shot_pct"] .oc-adj').getAttribute("title");
+  expect(/Adjusted role percentile: 6th.*shrinkage.*ties/.test(ocTake) && !/higher than|of peers|% of/i.test(ocTake), "profile/card take-ons adjusted percentile must use shrinkage and ties wording: " + ocTake);
+  const cmpTake = await page.locator('.cmp-mrow[data-key="takeon_shot_pct"] .cmp-pct').getAttribute("title");
+  expect(/Adjusted role percentile: 6th.*shrinkage.*ties/.test(cmpTake) && !/higher than|of peers|% of/i.test(cmpTake), "comparison take-ons adjusted percentile must use shrinkage and ties wording: " + cmpTake);
+  const tabText = await bodyText();
+  expect(!/covers \d+ of his \d+ appearances|\b\d+ of \d+ appearances\b/.test(tabText), "old appearance-only coverage wording should be gone");
+  expect(!new RegExp(`${eventRows} of ${eventRows}`).test(tabText), "never imply full coverage via event rows alone");
+  await noBug();
+
+  await fresh();
+  await page.route("**/api/player/*/outcomes*", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    if (body.available) {
+      body.scope = { ...body.scope, seasons: [2023, 2024, 2025], labels: ["2023/24", "2024/25", "2025/26"] };
+    }
+    await route.fulfill({ json: body });
+  });
+  try {
+    await go(`/player/${id}?league=EPL&season=2026&span=3&tab=outcomes`);
+    await page.waitForSelector(".contrib-card .cov-strip", { timeout: 30000 });
+    expect(/different scope/i.test(await page.locator(".cov-profile-games").innerText()), "an inconsistent profile scope should be labelled, not compared silently: " + (await page.locator(".cov-profile-games").innerText()));
+    expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
+await check("actions led to match tables are compact with sticky fixture and keyboard sorting", async () => {
+  const id = await eventPlayer();
+  expect(id != null, "no outfield player with event data in the demo world");
+  await fresh({ width: 1280, height: 900 });
+  await go(`/player/${id}?tab=outcomes`);
+  await page.waitForSelector(".card table.data", { timeout: 30000 });
+  const matchCard = page.locator(".card", { hasText: "Match by match" }).first();
+  const impactCard = page.locator(".card", { hasText: "His impact on each match" }).first();
+  for (const [name, card] of [["match", matchCard], ["impact", impactCard]]) {
+    const wrap = card.locator(".table-wrap");
+    const maxH = await wrap.evaluate((el) => parseFloat(getComputedStyle(el).maxHeight));
+    expect(maxH > 200 && maxH <= 520, `${name} table should have a reasonable max height: ${maxH}`);
+    const scrollable = await wrap.evaluate((el) => el.scrollHeight > el.clientHeight);
+    expect(scrollable, `${name} table should scroll vertically inside its box instead of sprawling`);
+    const headPos = await card.locator("thead th").first().evaluate((el) => getComputedStyle(el).position);
+    expect(headPos === "sticky", `${name} table header should stay sticky`);
+    const stickyRows = await card.locator("tbody td.sticky-col").count();
+    expect(stickyRows > 3, `${name} table should keep one sticky fixture column`);
+    const fxText = await card.locator("tbody td.sticky-col").first().innerText();
+    expect(/\d/.test(fxText) && /(vs|at)/.test(fxText), `${name} sticky fixture should show date and opponent: ${fxText}`);
+  }
+  const dateBtn = matchCard.locator("thead th.sticky-col button.th-sort", { hasText: "Date" }).first();
+  const oppBtn = matchCard.locator("thead th.sticky-col button.th-sort", { hasText: "Opponent" }).first();
+  expect((await dateBtn.count()) === 1 && (await oppBtn.count()) === 1, "the sticky fixture header should offer separate date and opponent sort buttons");
+  expect((await dateBtn.evaluate((el) => el.tagName)) === "BUTTON" && (await oppBtn.evaluate((el) => el.tagName)) === "BUTTON", "sorting controls should be real buttons");
+  const stickyTh = matchCard.locator("thead th.sticky-col").first();
+  expect((await stickyTh.getAttribute("aria-sort")) === "descending", "the match table should start sorted by date descending with aria-sort set");
+  await dateBtn.focus();
+  await page.keyboard.press("Tab");
+  const active = await page.evaluate(() => ({ cls: document.activeElement?.className, tag: document.activeElement?.tagName }));
+  expect(active.tag === "BUTTON" && String(active.cls).includes("th-sort"), "Tab should move between the sort buttons: " + JSON.stringify(active));
+  const focusStyle = await page.evaluate(() => { const s = getComputedStyle(document.activeElement); return { style: s.outlineStyle, width: parseFloat(s.outlineWidth) }; });
+  expect(focusStyle.style !== "none" && focusStyle.width >= 1, "keyboard focus on a sort button should be visible: " + JSON.stringify(focusStyle));
+  const firstFx = async () => (await matchCard.locator("tbody td.sticky-col").first().innerText()).trim();
+  const beforeOpp = await firstFx();
+  await page.keyboard.press("Enter");
+  await settled();
+  expect((await stickyTh.getAttribute("aria-sort")) === "ascending", "Enter on the opponent sort button should sort ascending with aria-sort updated");
+  const afterEnter = await firstFx();
+  expect(afterEnter !== beforeOpp, "sorting by opponent should reorder the fixture rows");
+  await page.keyboard.press("Space");
+  await settled();
+  expect((await stickyTh.getAttribute("aria-sort")) === "descending", "Space should toggle the sort direction and update aria-sort");
+  const totalTh = matchCard.locator("thead tr:last-child th", { hasText: "Total" }).first();
+  await totalTh.click();
+  await settled();
+  expect((await totalTh.getAttribute("aria-sort")) === "descending", "clicking a table heading with the mouse should sort it descending");
+  const totalCol = (await matchCard.locator("thead tr:last-child th").allInnerTexts()).map((t) => t.trim().toLowerCase()).findIndex((t) => t.startsWith("total"));
+  const numbers = [];
+  const trows = matchCard.locator("tbody tr");
+  for (let i = 0; i < (await trows.count()); i++) {
+    const txt = (await trows.nth(i).locator("td").nth(totalCol).innerText()).trim();
+    if (/^\d+$/.test(txt)) numbers.push(Number(txt));
+  }
+  expect(numbers.length > 3 && numbers.every((n, i) => i === 0 || n <= numbers[i - 1]), "mouse sort by Total should order the rows descending: " + numbers.join(","));
+  await totalTh.click();
+  await settled();
+  expect((await totalTh.getAttribute("aria-sort")) === "ascending", "a second click should reverse the sort");
+  const headers = (await matchCard.locator("thead tr:last-child th").allInnerTexts()).map((t) => t.trim().toLowerCase());
+  expect(headers.includes("shot") && headers.includes("lost ≤3") && headers.includes("neither"), "match headers should be compact and keep meaning: " + headers.join(" | "));
+  expect(!headers.includes("came to a shot") && !headers.includes("lost within 3 actions"), "long match headers should be simplified: " + headers.join(" | "));
+
+  // Sticky identity during horizontal scroll, on the wider impact table.
+  const wrap = impactCard.locator(".table-wrap");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const overflow = await wrap.evaluate((el) => el.scrollWidth > el.clientWidth);
+  expect(overflow, "the impact table should scroll horizontally at 1280 when it is wider than the card");
+  const stickyCell = impactCard.locator("tbody td.sticky-col").first();
+  const before = await stickyCell.boundingBox();
+  const otherBefore = await impactCard.locator("tbody tr").first().locator("td").nth(1).boundingBox();
+  await wrap.evaluate((el) => { el.scrollLeft = 120; });
+  await page.waitForTimeout(150);
+  const after = await stickyCell.boundingBox();
+  const otherAfter = await impactCard.locator("tbody tr").first().locator("td").nth(1).boundingBox();
+  expect(Math.abs(after.x - before.x) < 2, `sticky fixture column should stay in place during horizontal scroll (${before.x} -> ${after.x})`);
+  expect(otherAfter.x < otherBefore.x - 20, `non-sticky columns should move while the fixture stays put (${otherBefore.x} -> ${otherAfter.x})`);
+  expect(/vs|at/.test(await stickyCell.innerText()), "the sticky impact fixture should stay readable");
+  await noBug();
+  expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+});
+await check("actions led to distinguishes no shots from missing xG", async () => {
+  const id = await eventPlayer();
+  expect(id != null, "no outfield player with event data in the demo world");
+  for (const mode of ["no-shots", "no-xg"]) {
+    await fresh();
+    await page.route("**/api/player/*/outcomes*", async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      if (body.available) {
+        body.matches = body.matches.map((m) => {
+          if (!m.events || !m.impact) return m;
+          return { ...m, impact: { ...m.impact, shots: mode === "no-shots" ? 0 : 3, xg: null, xg_known: 0, shot_share: mode === "no-shots" ? 0 : m.impact.shot_share, xg_share: null } };
+        });
+        body.summary.impact = {
+          ...body.summary.impact,
+          shots: mode === "no-shots" ? 0 : 3,
+          xg: null,
+          xg_known: 0,
+          shot_share: mode === "no-shots" ? 0 : body.summary.impact.shot_share,
+          xg_share: null,
+        };
+      }
+      await route.fulfill({ json: body });
+    });
+    try {
+      await go(`/player/${id}?tab=outcomes`);
+      await page.waitForSelector(".contrib-card .impact-tiles .tile", { timeout: 30000 });
+      const xgTile = page.locator(".contrib-card .tile", { hasText: "xG from his moves" });
+      const tileText = await xgTile.innerText();
+      const impact = page.locator(".card", { hasText: "His impact on each match" }).first();
+      const firstEventRow = impact.locator("table.data tbody tr", { hasText: /\d/ }).first();
+      const xgCol = (await impact.locator("thead tr:last-child th").allInnerTexts()).map((t) => t.trim()).findIndex((t) => t.toLowerCase() === "xg");
+      expect(xgCol >= 0, "impact table should keep the xG column");
+      let xgCell = null;
+      const itRows = impact.locator("table.data tbody tr");
+      for (let i = 0; i < (await itRows.count()); i++) {
+        const row = itRows.nth(i);
+        const cell = row.locator("td").nth(xgCol);
+        const txt = (await cell.innerText()).trim();
+        if (txt) { xgCell = { cell, txt }; break; }
+      }
+      expect(xgCell, "an event row should show something in the xG column");
+      if (mode === "no-shots") {
+        expect(/no shots/i.test(tileText), "with shot data but zero shots, the xG tile should say no shots: " + tileText);
+        expect(!/no xG yet/i.test(tileText), "zero shots is not missing xG: " + tileText);
+        const xgTitle = await xgCell.cell.locator("[title]").first().getAttribute("title");
+        expect(xgCell.txt === "–" && /no shots/i.test(xgTitle || ""), "a zero-shot match should show – (no shots), not no xG yet: " + xgCell.txt + " / " + xgTitle);
+      } else {
+        expect(/no xG yet/i.test(tileText), "with shots but no Understat xG, the tile should say no xG yet: " + tileText);
+        expect(xgCell.txt.includes("no xG yet"), "a match with shots but no recorded xG should say no xG yet: " + xgCell.txt);
+      }
+      expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
+    } finally {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
+  }
 });
 await check("an event row without a match page has no report link", async () => {
   const id = await eventPlayer();
@@ -718,9 +1000,10 @@ await check("an event row without a match page has no report link", async () => 
       if (firstRow) {
         body.matches = [...body.matches, {
           ...firstRow, i: 999, match_id: null, round: null, page: false, date: "2020-01-01",
-          opp: "No Link FC", opp_short: "NLF", events: true,
+          opp: "No Link FC", opp_short: "NLF", events: true, event_only: true,
           counters: { ...firstRow.counters }, impact: firstRow.impact,
         }];
+        body.coverage = { ...body.coverage, event_only: (body.coverage.event_only || 0) + 1, events: (body.coverage.events || 0) + 1 };
       }
     }
     await route.fulfill({ json: body });
@@ -731,6 +1014,10 @@ await check("an event row without a match page has no report link", async () => 
     const row = page.locator("table.data tbody tr", { hasText: "No Link FC" }).first();
     expect((await row.count()) === 1, "the extra event row should be listed");
     expect((await row.locator("a.link").count()) === 0, "a row without a match page should carry no Match report link");
+    expect((await row.locator(".fx-event").count()) === 1, "an event-only row should be identified separately");
+    const cov = page.locator(".cov-strip");
+    expect((await cov.locator(".cov-event-only .cov-value").innerText()).trim() === "1", "coverage should count the event-only row separately");
+    expect(Number((await cov.locator(".cov-event-rows .cov-value").innerText()).replace(/[^\d]/g, "")) === (await page.locator("main table.data").first().locator("tbody tr").count()), "event rows should include the event-only row once");
     expect((await page.locator("table.data tbody tr a.link", { hasText: "Match report" }).count()) > 0, "rows with a match page should still link to it");
     await noBug();
     expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
@@ -793,9 +1080,14 @@ await check("actions led to match report links keep the league and earlier seaso
     await go(`/player/${id}?league=EPL&season=${current}&span=2&tab=outcomes`);
     await page.waitForSelector("table.data tbody tr", { timeout: 30000 });
     const card = page.locator(".card", { hasText: "Match by match" }).first();
-    expect((await card.locator("thead").innerText()).includes("Season"), "the multi-season table should carry a Season column");
     const earlier = card.locator("tbody tr", { hasText: "Earlier Season FC" }).first();
     expect((await earlier.count()) === 1, "the earlier-season row should be listed");
+    const shortYear = `${String(prior).slice(-2)}/${String(prior + 1).slice(-2)}`;
+    expect((await earlier.locator("td.sticky-col").innerText()).includes(shortYear), "the sticky fixture should carry the short season year on multi-season rows: " + (await earlier.locator("td.sticky-col").innerText()));
+    expect((await earlier.locator("td.sticky-col").innerText()).includes("Earlier Season FC"), "the sticky fixture should keep the opponent visible");
+    expect((await card.locator("thead").innerText()).includes("Opponent"), "the sticky fixture header should keep opponent sorting available");
+    expect((await card.locator(".table-total").innerText()).includes("2-season total"), "the multi-season totals footer should say 2-season total");
+    expect((await card.locator("tbody td.sticky-col").count()) > 3, "the multi-season table should carry sticky fixture cells");
     const link = earlier.locator("a.link", { hasText: "Match report" });
     expect((await link.count()) === 1, "the earlier-season row should carry a match report link");
     const href = await link.getAttribute("href");
@@ -908,14 +1200,15 @@ await check("partial impact coverage shows unavailable tiles and a coverage cave
     });
     try {
       await go(`/player/${id}?tab=outcomes`);
+      const contrib = page.locator(".contrib-card");
+      await contrib.waitFor({ timeout: 30000 });
+      await page.waitForSelector(".contrib-card .impact-tiles .tile", { timeout: 30000 });
       const impact = page.locator(".card", { hasText: "His impact on each match" }).first();
-      await impact.waitFor({ timeout: 30000 });
-      await page.waitForSelector(".impact-tiles .tile", { timeout: 30000 });
-      const text = await impact.innerText();
+      const text = await contrib.innerText();
       if (mode === "all") {
         expect(!/known for 0 of 0/.test(text), "all-partial coverage must not show known for 0 of 0: " + text.slice(0, 300));
         expect(/no shot impact data/i.test(text), "all-partial coverage should explain there is no shot impact data: " + text.slice(0, 300));
-        const valueOf = async (label) => (await impact.locator(".tile", { hasText: label }).locator(".value").innerText()).trim();
+        const valueOf = async (label) => (await contrib.locator(".tile", { hasText: label }).locator(".value").innerText()).trim();
         const shotsValue = await valueOf("Shots from his moves");
         const xgValue = await valueOf("xG from his moves");
         const shareValue = await valueOf("Share of his side's shots");
@@ -952,10 +1245,11 @@ await check("actions led to keeps coverage when summary items are empty or moves
       await go(`/player/${id}?tab=outcomes`);
       await page.waitForSelector("main .card", { timeout: 30000 });
       await settled();
-      const text = await bodyText();
-      expect(/Event data covers \d+ of his \d+ appearances/.test(text), `${mode}: tab should keep the coverage line: ` + text.slice(0, 300));
+      await page.waitForSelector(".contrib-card .cov-strip", { timeout: 30000 });
+      const covText = await page.locator(".contrib-card .cov-strip").innerText();
+      expect(/Event rows/i.test(covText) && /Profile games/i.test(covText) && /Seasons/i.test(covText), `${mode}: tab should keep the coverage strip: ` + covText.slice(0, 300));
       expect((await page.locator(".ob-legend").count()) === 0, `${mode}: should not render an empty outcome legend`);
-      if (mode === "move") expect((await page.locator(".outcome-moves").count()) === 1, "moves-only summary should keep the sidebar moves line");
+      if (mode === "move") expect((await page.locator(".outcome-moves").count()) === 1, "moves-only summary should keep the moves row");
       expect(consoleErrors.length === 0, "console errors: " + consoleErrors.join(" | "));
     } finally {
       await page.unrouteAll({ behavior: "ignoreErrors" });
@@ -992,7 +1286,7 @@ await check("accessibility contrast and quartile labels hold in light and dark",
       await go(`/player/${id}?tab=outcomes`);
       await page.waitForSelector(".ref-strip .ref-band", { timeout: 30000 });
       await page.waitForSelector(".row-muted .muted", { timeout: 30000 });
-      await page.waitForSelector(".ob-row.faint .ob-breakdown", { timeout: 30000 });
+      await page.waitForSelector(".oc-row.faint .oc-adj", { timeout: 30000 });
       const got = await page.evaluate(() => {
         const parse = (value) => {
           const s = String(value || "").trim();
@@ -1028,8 +1322,8 @@ await check("accessibility contrast and quartile labels hold in light and dark",
         const cardBg = parse(styleOf(mutedRow.closest(".card")).backgroundColor);
         const rowSurface = rowBg && rowBg.a > 0 ? over(rowBg, cardBg) : cardBg;
         const rowRatio = ratio(over(parse(styleOf(mutedText).color), rowSurface), rowSurface);
-        const faintRow = document.querySelector(".ob-row.faint");
-        const breakdown = faintRow.querySelector(".ob-breakdown");
+        const faintRow = document.querySelector(".oc-row.faint");
+        const breakdown = faintRow.querySelector(".oc-adj");
         const card = faintRow.closest(".card");
         const cardBackground = parse(styleOf(card).backgroundColor);
         const breakdownRatio = ratio(over(parse(styleOf(breakdown).color), cardBackground), cardBackground);

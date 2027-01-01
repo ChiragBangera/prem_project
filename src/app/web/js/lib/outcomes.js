@@ -1,6 +1,6 @@
 // Pure wording and reference-strip helpers for player outcomes. No DOM or data access.
 
-import { nf, pct } from "./format.js";
+import { int, nf, ordinal, pct } from "./format.js";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const isFiniteNumber = (v) => typeof v === "number" && Number.isFinite(v);
@@ -8,7 +8,6 @@ const AXIS_STEPS = [0.05, 0.1, 0.2, 0.25, 0.5, 0.75, 1];
 const POSITION_LABELS = { ATT: "Attacker", MID: "Midfielder", DEF: "Defender", GK: "Goalkeeper" };
 
 const volumeOf = (entry) => `${entry.shot ?? entry.lost ?? 0} of ${entry.n ?? 0}`;
-const capitalize = (text) => (text ? text[0].toUpperCase() + text.slice(1) : text);
 
 export function countOf(counters, names) {
   if (!counters || typeof counters !== "object") return 0;
@@ -93,28 +92,99 @@ const entryPctText = (entry) => {
   return wholePctText(count, entry.n, pctText(entry.value));
 };
 
-export function breakdownText(item) {
-  const x = normalizeItem(item);
-  if (!x.n) return "";
-  const showPct = x.n >= 5;
-  const shotPct = showPct ? ` (${wholePctText(x.shot, x.n, "–")})` : "";
-  if (x.lost != null) {
-    const lostPct = showPct ? ` (${wholePctText(x.lost, x.n, "–")})` : "";
-    const otherPct = showPct ? ` (${wholePctText(x.other, x.n, "–")})` : "";
-    return `${x.n} total — ${x.shot} came to a shot${shotPct} · ${x.lost} lost within 3 actions${lostPct} · ${x.other} neither${otherPct}`;
-  }
-  const otherPct = showPct ? ` (${wholePctText(x.other, x.n, "–")})` : "";
-  return `${x.n} total — ${x.shot} came to a shot${shotPct} · ${x.other} did not come to a shot${otherPct}`;
+/** A count with its whole-percent share beside it; shares under minN actions are suppressed, never read as a share. */
+export function countShare(count, total, { minN = 5 } = {}) {
+  if (!isFiniteNumber(count) || !isFiniteNumber(total) || total <= 0) return { pct: null, text: "–", small: false };
+  const p = wholePct(count, total);
+  const small = total < minN;
+  return { pct: small ? null : p, text: small ? int(count) : `${int(count)} · ${p}%`, small };
 }
 
-export function combinedText(combined) {
-  if (!combined || !isFiniteNumber(combined.n) || combined.n < 20) return null;
-  const x = normalizeItem(combined);
-  const lost = x.lost ?? 0;
-  const shotPct = wholePct(x.shot, x.n);
-  const lostPct = wholePct(lost, x.n);
-  const otherPct = wholePct(x.other, x.n);
-  return `Of ${x.n} progressive passes and carries: ${x.shot} (${shotPct}%) were in a move that came to a shot · ${lost} (${lostPct}%) were followed by his side losing the ball within three more actions · ${x.other} (${otherPct}%) were in moves that did neither.`;
+export function shortSeason(season) {
+  const n = Number(season);
+  return Number.isFinite(n) ? `${String(n).slice(-2)}/${String(n + 1).slice(-2)}` : String(season ?? "");
+}
+
+export function spanTotalLabel(seasonCount) {
+  const n = Math.max(0, Math.round(Number(seasonCount) || 0));
+  return n > 1 ? `${n}-season total` : "Season total";
+}
+
+/** Adjusted role percentiles come from the registry's shrunk estimate with shared ties: never a raw-share rank. */
+export function adjustedPctTitle(pct, { lowerIsBetter = false } = {}) {
+  const p = ordinal(Math.round(pct));
+  return `Adjusted role percentile: ${p} (shrinkage and shared ties; not a raw share rank${lowerIsBetter ? "; lower is better" : ""})`;
+}
+
+/** One cell for the comparison matrix: adjusted percentile when available, else a concise qualification state with full detail on hover. */
+export function adjustedPercentile(view, baseline, { lowerIsBetter = false } = {}) {
+  const his = view?.his;
+  if (!his) return { state: "none", pct: null, text: "–", short: "–", title: "No comparison data" };
+  if (his.pct != null) {
+    const pct = Math.round(his.pct);
+    return {
+      state: "adjusted", pct: his.pct, text: `${ordinal(pct)} pct`, short: ordinal(pct),
+      title: adjustedPctTitle(his.pct, { lowerIsBetter }),
+    };
+  }
+  if (his.qualified) {
+    const note = qualifiedNote(view, baseline);
+    if (note) return { state: "pool", pct: null, text: "–", short: "–", title: note };
+    return { state: "unavailable", pct: null, text: "–", short: "–", title: "No adjusted role percentile for this view" };
+  }
+  const title = qualifiedNote(view, baseline) || "Not ranked";
+  let short = "not ranked";
+  if (!his.n) short = "no actions";
+  else if (his.role_applies === false) short = "role n/a";
+  else if (his.in_pool === false) short = "needs minutes";
+  else {
+    const min = baseline?.min_attempts;
+    if (isFiniteNumber(min) && (his.meets_min === false || his.meets_min == null)) short = `needs ≥${min}`;
+  }
+  return { state: "unranked", pct: null, text: short, short, title };
+}
+
+/** Understat shot xG: keep missing shot data, no shots and missing xG distinct, and never fill an unknown with zero. */
+export function xgImpact(impact, { available = true } = {}) {
+  if (!available || !impact || impact.shots == null) {
+    return { state: "unavailable", value: "–", note: "no shot impact data" };
+  }
+  if (impact.shots === 0) return { state: "no-shots", value: "–", note: "no shots" };
+  if (impact.xg == null) return { state: "no-xg", value: "no xG yet", note: "no Understat xG for these shots" };
+  return { state: "known", value: nf(impact.xg, 2), note: `known for ${impact.xg_known ?? 0} of ${impact.shots}` };
+}
+
+/**
+ * Event-data coverage against the profile total on the same resolved scope. Event-only rows are part of the event rows
+ * (never added twice) and are reported separately; games with no listed row are counted from the profile total instead of
+ * being assumed to have identified rows.
+ */
+export function coverageSummary({ coverage, matches = [], seasons = [], profileGames = null, profileSeasons = null } = {}) {
+  const c = coverage || {};
+  const listedWithEvents = isFiniteNumber(c.roster_events) ? c.roster_events : 0;
+  const eventOnly = isFiniteNumber(c.event_only) ? c.event_only : 0;
+  const fromMatches = (matches || []).filter((m) => m?.events).length;
+  const eventRows = isFiniteNumber(c.events) ? c.events : (fromMatches || listedWithEvents + eventOnly);
+  const listed = isFiniteNumber(c.appearances) ? c.appearances : 0;
+  const listedNoEvents = isFiniteNumber(c.no_events) ? c.no_events : Math.max(0, listed - listedWithEvents);
+  const scopeSeasons = [...new Set((seasons || []).map(Number).filter(Number.isFinite))].sort((a, b) => a - b);
+  const eventSeasons = [...new Set((matches || [])
+    .filter((m) => m?.events && m.season != null)
+    .map((m) => Number(m.season))
+    .filter(Number.isFinite))].sort((a, b) => a - b);
+  const missingSeasons = scopeSeasons.filter((s) => !eventSeasons.includes(s));
+  const profileTotal = isFiniteNumber(profileGames) ? profileGames : null;
+  const profileSameScope = Array.isArray(profileSeasons)
+    && profileSeasons.length === scopeSeasons.length
+    && [...profileSeasons].map(Number).sort((a, b) => a - b).every((s, i) => s === scopeSeasons[i]);
+  const profileComparable = profileSameScope && profileTotal != null;
+  const profileNotListed = profileComparable ? Math.max(0, profileTotal - listed) : null;
+  const listedExceedsProfile = profileComparable && listed > profileTotal;
+  return {
+    eventRows, listed, listedWithEvents, listedNoEvents, eventOnly,
+    eventSeasons, scopeSeasons, missingSeasons, seasonCount: scopeSeasons.length, representedCount: eventSeasons.length,
+    profileTotal, profileSameScope, profileComparable, profileNotListed, listedExceedsProfile,
+  };
 }
 
 export function xgText(xg) {
@@ -185,20 +255,6 @@ export function leaderVolume(entry, unit) {
   return unit ? `${base} ${unit}` : base;
 }
 
-export function baselineLine(baseline, { groupLabel, view = "shot" } = {}) {
-  if (!baseline) return null;
-  const v = viewOf(baseline, view);
-  if (!v) return null;
-  const parts = [];
-  if (v.role && v.role.median != null) {
-    parts.push(`Typical ${groupNoun(groupLabel)} ${pctText(v.role.median)}`);
-  }
-  if (v.league?.best) {
-    parts.push(`Best in league ${entryPctText(v.league.best)} (${v.league.best.name})`);
-  }
-  return parts.length ? parts.join(" · ") : "Not enough qualified players yet";
-}
-
 export function baselineTitle(baseline, { groupLabel, view = "shot" } = {}) {
   if (!baseline) return "";
   const v = viewOf(baseline, view);
@@ -218,30 +274,6 @@ export function baselineTitle(baseline, { groupLabel, view = "shot" } = {}) {
   const qual = qualificationText(baseline);
   if (qual) parts.push(qual);
   return parts.join(" · ");
-}
-
-export function baselineSentence(baseline, { groupLabel, view = "shot" } = {}) {
-  if (!baseline) return "";
-  const v = viewOf(baseline, view);
-  if (!v) return "";
-  const role = v.role;
-  const league = v.league;
-  const hasRole = Boolean(role && role.median != null && role.best);
-  const hasLeague = Boolean(league && league.median != null && league.best);
-  const roleLabel = capitalize(groupPlural(groupLabel));
-  const rolePhrase = hasRole
-    ? `${roleLabel}: typical ${pctText(role.median)} · best ${entryPctText(role.best)} (${role.best.name}, ${volumeOf(role.best)})`
-    : `${roleLabel}: not enough qualified players`;
-  const leaguePhrase = hasLeague
-    ? `League: typical ${pctText(league.median)} · best ${entryPctText(league.best)} (${league.best.name}, ${volumeOf(league.best)})`
-    : "League: not enough qualified players";
-  let text = `${rolePhrase} · ${leaguePhrase}`;
-  if (hasLeague) {
-    const qual = qualificationText(baseline);
-    text += ` · ${league.n ?? 0} qualified${qual ? ` (${qual})` : ""}`;
-  }
-  if (view === "lost") text += " · lower is better";
-  return text;
 }
 
 export function hisText(view, baseline) {

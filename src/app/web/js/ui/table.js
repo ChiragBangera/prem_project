@@ -8,6 +8,13 @@ import { Button } from "./common.js";
 
 const isBlank = (v) => v == null || (typeof v === "number" && !Number.isFinite(v)) || v === "";
 
+/** A column sorts on one key (its own) or several named keys (for example a sticky fixture column by date or opponent). */
+const sortOptions = (col) => {
+  if (Array.isArray(col.sorts) && col.sorts.length) return col.sorts;
+  if (col.sortable === false) return [];
+  return [{ key: col.key, label: col.label, value: col.value, firstDir: col.firstDir }];
+};
+
 function compare(a, b, dir) {
   const ab = isBlank(a), bb = isBlank(b);
   if (ab || bb) return ab && bb ? 0 : ab ? 1 : -1; // blanks always last
@@ -62,7 +69,7 @@ function useScrollEdges() {
 
 export function DataTable({
   columns, rows, rowKey = (r, i) => i, initialSort, sort: controlled, onSort, onRowClick, dense, maxHeight,
-  rowClass, zone, pageSize, caption, empty = "No rows match.", footer, id, tight, presorted, bandLabels,
+  rowClass, zone, pageSize, caption, empty = "No rows match.", footer, id, tight, compact, presorted, bandLabels,
 }) {
   const [scrollRef, edges] = useScrollEdges();
   const [inner, setInner] = useState(initialSort || null);
@@ -72,16 +79,17 @@ export function DataTable({
 
   const sorted = useMemo(() => {
     if (!sort || presorted) return rows;
-    const col = columns.find((c) => c.key === sort.key);
+    const col = columns.find((c) => sortOptions(c).some((o) => o.key === sort.key));
     if (!col) return rows;
-    const get = col.value || ((r) => r[col.key]);
+    const opt = sortOptions(col).find((o) => o.key === sort.key);
+    const get = opt?.value || col.value || ((r) => r[sort.key]);
     return [...rows].sort((a, b) => compare(get(a), get(b), sort.dir));
   }, [rows, sort, columns, presorted]);
 
-  const clickHeader = (col) => {
-    if (col.sortable === false) return;
-    const dir = sort?.key === col.key ? (sort.dir === "desc" ? "asc" : "desc") : col.firstDir || (col.num ? "desc" : "asc");
-    const next = { key: col.key, dir };
+  const clickSort = (col, opt) => {
+    if (!opt) return;
+    const dir = sort?.key === opt.key ? (sort.dir === "desc" ? "asc" : "desc") : opt.firstDir || (col.num ? "desc" : "asc");
+    const next = { key: opt.key, dir };
     onSort ? onSort(next) : setInner(next);
   };
 
@@ -111,18 +119,25 @@ export function DataTable({
   }, [columns]);
 
   return html`<div class=${cls("table-frame", edges.left && "more-left", edges.right && "more-right")}><div class=${cls("table-wrap", maxHeight && "tall")} style=${maxHeight ? { maxHeight } : null} id=${id} ref=${scrollRef}>
-    <table class=${cls("data", dense && "dense", tight && "tight", bands && "banded")}>
+    <table class=${cls("data", dense && "dense", tight && "tight", compact && "compact", bands && "banded")}>
       ${caption ? html`<caption class="sr-only">${caption}</caption>` : null}
       <thead>
         ${bands ? html`<tr class="band-row">${bands.map((b, i) => html`<th key=${i} colspan=${b.span} class=${cls("band", b.name && "named", b.sticky && "sticky-col")}>${b.name ? (bandLabels?.[b.name] || b.name) : ""}</th>`)}</tr>` : null}
         <tr>
-        ${columns.map((c) => html`<th key=${c.key} scope="col"
-            class=${cls(c.num && "num", c.sortable !== false && "sortable", c.sticky && "sticky-col", c.headClass, bandStart.has(c.key) && "band-start", sort?.key === c.key && "sorted")}
+        ${columns.map((c) => {
+          const opts = sortOptions(c);
+          const active = opts.some((o) => o.key === sort?.key);
+          const arrow = (key) => (sort?.key === key ? (sort.dir === "asc" ? "▲" : "▼") : "");
+          return html`<th key=${c.key} scope="col"
+            class=${cls(c.num && "num", opts.length > 0 && "sortable", c.sticky && "sticky-col", c.headClass, bandStart.has(c.key) && "band-start", active && "sorted")}
             style=${c.width ? { width: c.width, minWidth: c.width } : null}
-            aria-sort=${sort?.key === c.key ? (sort.dir === "asc" ? "ascending" : "descending") : undefined}
-            onClick=${() => clickHeader(c)} onMouseEnter=${showHint(c)} onMouseLeave=${tooltip.hide}>
-            ${c.label}<span class="sort" aria-hidden="true">${sort?.key === c.key ? (sort.dir === "asc" ? "▲" : "▼") : ""}</span>
-          </th>`)}
+            aria-sort=${active ? (sort.dir === "asc" ? "ascending" : "descending") : undefined}
+            onClick=${opts.length ? () => clickSort(c, opts[0]) : undefined} onMouseEnter=${showHint(c)} onMouseLeave=${tooltip.hide}>
+            ${opts.length === 0 ? c.label : opts.length === 1
+              ? html`<button type="button" class="th-sort" title=${`Sort by ${opts[0].label}`} onClick=${(e) => { e.stopPropagation(); clickSort(c, opts[0]); }}>${c.label}<span class="sort" aria-hidden="true">${arrow(opts[0].key)}</span></button>`
+              : html`<span class="th-sorts">${opts.map((opt) => html`<button key=${opt.key} type="button" class="th-sort" title=${`Sort by ${opt.label.toLowerCase()}`} aria-label=${`Sort by ${opt.label.toLowerCase()}`} onClick=${(e) => { e.stopPropagation(); clickSort(c, opt); }}>${opt.label}<span class="sort" aria-hidden="true">${arrow(opt.key)}</span></button>`)}</span>`}
+          </th>`;
+        })}
         </tr>
       </thead>
       <tbody>
@@ -134,7 +149,8 @@ export function DataTable({
             ${columns.map((c, ci) => {
               const raw = c.value ? c.value(row) : row[c.key];
               const heat = heatStyle(c, raw);
-              return html`<td key=${c.key} class=${cls(c.num && "num", c.sticky && "sticky-col", ci === 0 && z && "zone-" + z, c.className, bandStart.has(c.key) && "band-start", sort?.key === c.key && "sorted")} style=${heat}>${c.render ? c.render(row, i) : isBlank(raw) ? html`<span class="muted">–</span>` : raw}</td>`;
+              const sortedCell = sortOptions(c).some((o) => o.key === sort?.key);
+              return html`<td key=${c.key} class=${cls(c.num && "num", c.sticky && "sticky-col", ci === 0 && z && "zone-" + z, c.className, bandStart.has(c.key) && "band-start", sortedCell && "sorted")} style=${heat}>${c.render ? c.render(row, i) : isBlank(raw) ? html`<span class="muted">–</span>` : raw}</td>`;
             })}
           </tr>`;
         })}

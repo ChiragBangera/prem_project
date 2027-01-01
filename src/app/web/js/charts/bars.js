@@ -4,7 +4,6 @@ import { nf, ordinal, signed } from "../lib/format.js";
 import { tooltip } from "../lib/tooltip.js";
 import { seqColor } from "./core.js";
 import { SERIES_COLORS } from "./lines.js";
-import { baselineLine, baselineTitle, breakdownText, qualifiedNote } from "../lib/outcomes.js";
 
 /**
  * Horizontal bars around a zero line. Positive = above expectation (blue), negative = below (orange).
@@ -94,39 +93,21 @@ export function PercentileDots({ metrics, subjects, colors }) {
 /**
  * Volume against what came of it. One row per kind of action: the bar's length is how many there were (against the longest row), its solid
  * part the ones in a move that came to a shot, its hatched part the ones that did not. ``rows``: ``{ key, label, n, shot, pct?, note?, color?, text? }``;
- * ``pct`` is where that share stands among peers. A row with fewer than ``minN`` actions is drawn faded: a share of three is not a share.
- * With ``detailed`` each row also spells out its breakdown and, when ``baseline`` (the complete baseline object) is given, its role/league line.
+ * ``pct`` is the adjusted role percentile. A row with fewer than ``minN`` actions is drawn faded: a share of three is not a share.
  */
-export function OutcomeBars({ rows, minN = 5, peers = "", solid = "came to a shot", hatched = "did not", detailed = false, view = "shot" }) {
+export function OutcomeBars({ rows, minN = 5, peers = "", solid = "came to a shot", hatched = "did not" }) {
   const max = Math.max(1, ...rows.map((r) => r.n));
   const anyLost = rows.some((r) => r.lost != null);
-  const allLost = rows.length > 0 && rows.every((r) => r.lost != null);
-  const detailedHatch = allLost ? "neither" : anyLost ? "neither / did not come to a shot" : "did not come to a shot";
-  const legend = detailed
-    ? html`<div class="ob-legend xsmall muted"><span class="ob-key solid"></span>came to a shot${anyLost ? html`<span class="ob-key lost"></span>lost within 3 actions` : null}<span class="ob-key hatch"></span>${detailedHatch}</div>`
-    : html`<div class="ob-legend xsmall muted"><span class="ob-key solid"></span>${solid}<span class="ob-key hatch"></span>${hatched}${anyLost ? html`<span class="ob-key lost"></span>the ball was lost within three actions` : null}</div>`;
+  const legend = html`<div class="ob-legend xsmall muted"><span class="ob-key solid"></span>${solid}<span class="ob-key hatch"></span>${hatched}${anyLost ? html`<span class="ob-key lost"></span>the ball was lost within three actions` : null}</div>`;
   return html`<div class="outcome-bars">
     ${legend}
     ${rows.map((r) => {
       const share = r.n > 0 ? r.shot / r.n : null;
-      const baseline = detailed ? r.baseline ?? null : null;
-      const baselineText = baseline ? baselineLine(baseline, { groupLabel: r.groupLabel, view }) : null;
-      const baselineTip = baseline ? baselineTitle(baseline, { groupLabel: r.groupLabel, view }) : "";
-      const viewData = baseline ? baseline[view] : null;
-      const notRankedTip = (viewData && qualifiedNote(viewData, baseline)) || (r.pctQualified ? "No percentile for this view" : "Not ranked: needs the event-minute pool and the minimum attempts");
-      const num = detailed
-        ? html`<span class="ob-num num"><b>${r.shot}</b> of ${r.n}</span>`
-        : html`<span class="ob-num num"><b>${r.shot}</b> of ${r.n}${share != null ? html` <span class="muted">· ${Math.round(share * 100)}%</span>` : null}${r.lost != null && r.n > 0 ? html`<span class="ob-lostnum muted xsmall" title="After this many, his side lost the ball within three actions"> · ${r.lost} lost soon</span>` : null}</span>`;
-      const pct = detailed
-        ? (r.pct != null
-            ? html`<span class="ob-pct xsmall" title=${`higher than ${Math.round(r.pct)}% of role peers with enough event data`}>${ordinal(Math.round(r.pct))} pct</span>`
-            : r.pctSuppressed
-              ? (r.pctQualified
-                  ? html`<span class="ob-pct xsmall muted" title=${notRankedTip}>–</span>`
-                  : html`<span class="ob-pct xsmall muted" title=${notRankedTip}>not ranked</span>`)
-              : html`<span class="ob-pct"></span>`)
-        : (r.pct != null ? html`<span class="ob-pct xsmall" title=${`That share is higher than ${Math.round(r.pct)}% of ${peers || "peers"}`}>${ordinal(Math.round(r.pct))} pct</span>` : html`<span class="ob-pct"></span>`);
-      return html`<div key=${r.key || r.label} class=${"ob-row" + (detailed ? " detailed" : "") + (r.n < minN ? " faint" : "")} title=${r.n < minN ? "Too few to read a share from" : undefined} style=${r.color ? { "--ob": r.color } : null}>
+      const num = html`<span class="ob-num num"><b>${r.shot}</b> of ${r.n}${share != null ? html` <span class="muted">· ${Math.round(share * 100)}%</span>` : null}${r.lost != null && r.n > 0 ? html`<span class="ob-lostnum muted xsmall" title="After this many, his side lost the ball within three actions"> · ${r.lost} lost soon</span>` : null}</span>`;
+      const pct = r.pct != null
+        ? html`<span class="ob-pct xsmall" title=${`Adjusted role percentile: ${ordinal(Math.round(r.pct))} among ${peers || "role peers"} (shrinkage and shared ties; not a raw share rank)`}>${ordinal(Math.round(r.pct))} pct</span>`
+        : html`<span class="ob-pct"></span>`;
+      return html`<div key=${r.key || r.label} class=${"ob-row" + (r.n < minN ? " faint" : "")} title=${r.n < minN ? "Too few to read a share from" : undefined} style=${r.color ? { "--ob": r.color } : null}>
         <span class="ob-label">${r.label}${r.note ? html`<span class="muted xsmall"> ${r.note}</span>` : null}</span>
         <span class="ob-track" role="img" aria-label=${`${r.text || r.label}: ${r.shot} of ${r.n} ${solid}`}>
           <span class="ob-fill" style=${{ width: `${(r.n / max) * 100}%` }}>
@@ -136,8 +117,6 @@ export function OutcomeBars({ rows, minN = 5, peers = "", solid = "came to a sho
         </span>
         ${num}
         ${pct}
-        ${detailed ? html`<span class="ob-breakdown xsmall muted">${breakdownText(r)}</span>` : null}
-        ${baseline && baselineText ? html`<span class="ob-baseline xsmall muted" title=${baselineTip}>${baselineText}</span>` : null}
       </div>`;
     })}
   </div>`;
